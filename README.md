@@ -14,8 +14,9 @@ affiliation with Spotify or YouTube.
 
 ## Getting started on Windows
 
-Install [Python 3](https://www.python.org/downloads/windows/) with Tcl/Tk support,
-then open PowerShell and install the following tools. FFmpeg includes FFprobe,
+Install [Python 3.13](https://www.python.org/downloads/windows/) with Tcl/Tk support
+and add Python to PATH. The regression tests were run with Python 3.13.17.
+Open PowerShell and install the following tools. FFmpeg includes FFprobe,
 and Deno provides JavaScript support for yt-dlp.
 
 ```powershell
@@ -24,7 +25,8 @@ winget install --id Gyan.FFmpeg -e
 winget install --id DenoLand.Deno -e
 ```
 
-Open a new PowerShell window in the folder containing `SpotifyMP3.py`. You can
+Download or clone this repository. If you download the ZIP from GitHub, extract
+it first. Open a new PowerShell window in the folder containing `SpotifyMP3.py`. You can
 check that everything is installed with these commands. FFmpeg needs the
 `libmp3lame` encoder to create MP3s.
 
@@ -41,16 +43,17 @@ optional for anyone using YouTube thumbnails or saved image files.
 python -m pip install -r requirements.txt
 ```
 
-Run `python SpotifyMP3.py` to open the app. If you prefer a command-line
-version, run `python SpotifyMP3.py --cli` and follow the prompts. Enter a blank
-link to exit.
+Run `python SpotifyMP3.py` to open the app. To create MP3s from the command line,
+run `python SpotifyMP3.py --cli` and follow the prompts. Enter a blank link to
+exit. Editing existing tracks is available in the desktop app.
 
 ## Create a track
 
 1. Pick a folder for your music. The default is `Music\Spotify Local` under
    your home folder.
 2. Paste a link to a YouTube video and press Enter or **Load details** to get
-   the audio, song details and thumbnail. A playlist link must include a video ID.
+   the audio, song details and thumbnail. Individual video links from playlists
+   work too, but playlist-only links are unsupported.
 3. Check the artist and title. You can leave either field blank to use the
    detected value. Keep the thumbnail, browse for a picture or press **Ctrl+P**
    to paste one. If there's no thumbnail, choose your own cover.
@@ -59,14 +62,17 @@ link to exit.
    using the already downloaded audio.
 5. In Spotify Desktop, enable Local Files and add your music folder as a source.
 
-If you need to cancel a download or save, close the window and the app will
-exit once the operation is safe to stop. Tool operations also have time limits.
+If you need to cancel a download or save, close the window and confirm the
+cancellation. The app will exit once the operation is safe to stop. Tool
+operations also have time limits.
 
 ## Edit a local MP3
 
-The downloaded music list includes MP3s from your selected folder, including
-those created with other apps. Select a song, update its details or cover art
-and click **Save changes**. Press **X** or Esc to discard your edits.
+The downloaded music list includes MP3s directly in your selected folder,
+including those created with other apps. Select a song, update its details or
+cover art and click **Save changes**. Leave either text field blank to keep its
+current tag. Click **X** or press Esc while the track
+list has focus to discard your edits.
 
 The file keeps its original name, and the audio is saved without re-encoding.
 Changing the cover replaces the front cover and keeps any other embedded
@@ -79,14 +85,15 @@ or players that might be using the files.
 <details>
 <summary>How the app handles files</summary>
 
-New tracks use LAME V0. The app checks the tags with FFprobe and compares the
+New tracks use LAME V0. The desktop app checks the tags with FFprobe and compares the
 embedded cover with the chosen JPEG before saving. It also checks for filename
 collisions before creating a new file.
 
 For edits, the app verifies the encoded audio, artwork and unrelated metadata
 before replacing the original. It preserves unchanged ID3v2.3 and ID3v2.4 frames,
-including encoder metadata. Files with unsupported tags or frames may be refused
-if the app cannot verify that the original information will be preserved.
+including encoder metadata. The app may refuse files with older tag formats
+(such as ID3v1 or ID3v2.2) or unsupported ID3 flags when it cannot verify that
+the original information will be preserved.
 
 Windows saves use native file replacement with a recovery backup. The app checks
 named data streams, permissions, attributes and creation time, and blocks writes
@@ -117,7 +124,7 @@ when you exit.
   folders next to your tracks for `.bak` files. Wait for any save to finish and
   check the destination before restoring a backup. Keep both files if they differ.
 - The app reads metadata from your chosen folder, so use MP3s you trust.
-  Filenames include the artist, title and YouTube video ID. Remove personal
+  Newly created MP3 filenames include the artist, title and YouTube video ID. Remove personal
   paths, links, song details and artwork before sharing screenshots or errors.
 
 Testing has focused on Windows. macOS and Linux support is unverified,
@@ -125,12 +132,20 @@ particularly clipboard capture, opening files and replacing files in use.
 
 ## Regression tests
 
-With FFmpeg and FFprobe installed, run `python -m unittest discover -s tests -v`.
+With FFmpeg and FFprobe installed, run the following commands from the repository folder.
+
+```powershell
+python -m py_compile SpotifyMP3.py
+python -m unittest discover -s tests -v
+```
+
 The tests use synthetic media and temporary folders, and simulate YouTube downloads.
+The Windows suite covers file replacement and recovery. Live YouTube downloads,
+clipboard capture, Spotify indexing and manual desktop layout remain unverified.
 
 See [CHANGELOG.md](CHANGELOG.md) for the development version history.
 
 ## License
 
-The project does not have an open-source license yet. External tools and
+SpotifyMP3 is licensed under the [MIT License](LICENSE). External tools and
 media have their own terms.
