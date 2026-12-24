@@ -611,6 +611,156 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         self.assertEqual(app.probe_track(destination)["title"], "Synthetic")
         self.assert_no_staging()
 
+    @unittest.skipUnless(shutil.which("ffplay"), "FFplay is required")
+    def test_gui_player_follows_draft_creation_selection_and_edit(self):
+        import tkinter as tk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk desktop unavailable: {error}")
+        root.withdraw()
+        output = self.library / "library"
+        output.mkdir()
+        config = self.library / "settings.json"
+        app.store_output_folder(config, output)
+        source = self.library / "source.wav"
+        app.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=12", str(source))
+        gui = app.SpotifyMP3App(root, config)
+        gui.messagebox = Mock()
+        run_tool = app.run_tool
+        retrievals = []
+
+        def fake_download(command, **kwargs):
+            if command[0] != "yt-dlp":
+                return run_tool(command, **kwargs)
+            retrievals.append(command)
+            folder = kwargs["cwd"]
+            shutil.copyfile(source, folder / "preview.wav")
+            shutil.copyfile(self.front, folder / "preview.jpg")
+            (folder / "preview.info.json").write_text(json.dumps({
+                "id": "abcdefghijk", "ext": "wav", "artist": "Artist", "track": "Synthetic"
+            }), encoding="utf-8")
+
+        def wait_for(predicate, timeout=15):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                root.update()
+                if predicate():
+                    return
+                time.sleep(0.05)
+            self.fail(f"GUI state timed out: {gui.status_var.get()}, {gui.player.error}")
+
+        try:
+            with (patch.object(app, "run_tool", side_effect=fake_download),
+                  patch.object(app, "dependency_commands", return_value=[]),
+                  patch.dict(os.environ, {"SDL_AUDIODRIVER": "dummy"})):
+                wait_for(lambda: not gui.refreshing)
+                gui.url_var.set("https://youtu.be/abcdefghijk")
+                gui.start_preview()
+                wait_for(lambda: not gui.busy)
+                draft = gui.video_preview["audio"]
+                self.assertEqual(gui.player.path, draft)
+                self.assertIsNone(gui.player.process)
+                self.assertEqual(len(gui.player_buttons), 3)
+                self.assertEqual(gui.player_row.master, gui.cover_row.master)
+                self.assertEqual(gui.player_row.grid_info()["row"], gui.cover_row.grid_info()["row"])
+                self.assertGreater(gui.player_row.grid_info()["column"], gui.cover_row.grid_info()["column"])
+                play_image = str(gui.player_play.icons[0])
+                pause_image = str(gui.pause_icons[0])
+                self.assertEqual(str(gui.player_play.cget("image")[0]), play_image)
+                self.assertEqual(list(output.iterdir()), [])
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+                self.assertEqual(str(gui.player_play.cget("image")[0]), pause_image)
+                self.assertEqual(gui.player_play.cget("text"), "Pause")
+                gui.player_forward.invoke()
+                wait_for(lambda: gui.player.position > 10.2)
+                gui.player_back.invoke()
+                wait_for(lambda: 0 < gui.player.position < 2)
+                gui.player_play.invoke()
+                self.assertIsNone(gui.player.process)
+                self.assertEqual(str(gui.player_play.cget("image")[0]), play_image)
+                self.assertEqual(gui.player_play.cget("text"), "Play")
+                gui.player_scale.set(gui.player.duration - 0.5)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.process is None)
+                self.assertEqual(gui.player.error, "")
+                self.assertEqual(gui.player.position, gui.player.duration)
+                self.assertEqual(str(gui.player_play.cget("image")[0]), play_image)
+                gui.player_scale.set(6)
+                self.assertAlmostEqual(gui.player.position, 6, places=1)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 6.2)
+                process = gui.player.process
+                event = SimpleNamespace(x=0, y=0)
+                with patch.object(gui.player_scale, "get", side_effect=(3, 8, 9)):
+                    gui._begin_seek(event)
+                    gui._drag_seek(event)
+                    gui.player.poll()
+                    gui._sync_player()
+                    self.assertEqual(gui.player_position.get(), 8)
+                    self.assertIs(gui.player.process, process)
+                    gui._end_seek(event)
+                self.assertIsNot(gui.player.process, process)
+                wait_for(lambda: gui.player.position > 9.2)
+                gui.set_folder(self.library / "draft destination")
+                self.assertIsNone(gui.player.process)
+                self.assertEqual(gui.player.path, draft)
+                self.assertEqual(gui.player.position, 0)
+                wait_for(lambda: not gui.refreshing)
+                gui.set_folder(output)
+                wait_for(lambda: not gui.refreshing)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+                gui.start_download()
+                self.assertIsNone(gui.player.process)
+                wait_for(lambda: not gui.busy and not gui.refreshing)
+                saved = next(output.glob("*.mp3"))
+                self.assertEqual(gui.player.path, saved)
+                self.assertEqual(gui.player_row.grid_info()["columnspan"], 3)
+                self.assertEqual(str(gui.player_play.cget("image")[0]), play_image)
+                self.assertFalse(draft.parent.exists())
+                self.assertEqual(len(retrievals), 1)
+                self.assertIsNone(gui.player.process)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+
+                row = next(iter(gui.tracks))
+                gui.tree.selection_set(row)
+                gui.select_track()
+                wait_for(lambda: not gui.busy and gui.editing_path == saved)
+                self.assertIsNone(gui.player.process)
+                self.assertEqual(gui.player.path, saved)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+                gui.title_var.set("Edited")
+                gui.start_edit()
+                self.assertIsNone(gui.player.process)
+                wait_for(lambda: not gui.busy and not gui.refreshing)
+                self.assertEqual(app.probe_track(saved)["title"], "Edited")
+                self.assertIsNone(gui.player.path)
+                gui.messagebox.showerror.assert_not_called()
+
+                gui.tree.selection_set(next(iter(gui.tracks)))
+                gui.select_track()
+                wait_for(lambda: not gui.busy and gui.editing_path == saved)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+                gui.clear_workspace()
+                self.assertIsNone(gui.player.process)
+                self.assertIsNone(gui.player.path)
+                gui.tree.selection_set(next(iter(gui.tracks)))
+                gui.select_track()
+                wait_for(lambda: not gui.busy and gui.editing_path == saved)
+                gui.player_play.invoke()
+                wait_for(lambda: gui.player.position > 0.2)
+                gui.set_folder(self.library / "other")
+                self.assertIsNone(gui.player.process)
+                self.assertIsNone(gui.player.path)
+                wait_for(lambda: not gui.refreshing)
+        finally:
+            gui._finish_close()
 
     def test_cover_workers_return_results_without_tk(self):
         worker = SimpleNamespace(messages=queue.Queue())
@@ -679,6 +829,7 @@ class WorkspaceTests(unittest.TestCase):
         gui.messages = queue.Queue()
         gui.root = Mock()
         gui.progress = Mock()
+        gui._clear_player = Mock()
         gui.messagebox = Mock()
         gui.pending_cleanup = []
         gui.video_preview = None
@@ -711,6 +862,7 @@ class WorkspaceTests(unittest.TestCase):
         gui = object.__new__(app.SpotifyMP3App)
         gui.root = Mock()
         gui.progress = Mock()
+        gui._clear_player = Mock()
         gui.messagebox = Mock()
         gui.status_var = Mock()
         gui.pending_recoveries = []
@@ -733,6 +885,87 @@ class WorkspaceTests(unittest.TestCase):
         gui._finish_close()
         self.assertFalse(Path(temp.name).exists())
         gui.root.destroy.assert_called_once()
+
+
+class PlaybackTests(unittest.TestCase):
+    def test_seek_bounds_and_unavailable_player(self):
+        player = app.AudioPlayer()
+        with patch.object(app.shutil, "which", return_value=None):
+            player.load(Path("example.mp3"), "Example", (30, 0))
+        self.assertIn("FFplay", player.error)
+        player.play()
+        self.assertIsNone(player.process)
+        with patch.object(app.shutil, "which", return_value="ffplay"):
+            player.load(Path("example.mp3"), "Example", (30, 0))
+        player.seek(10)
+        self.assertEqual(player.position, 10)
+        player.seek(40)
+        self.assertEqual(player.position, 30)
+        player.seek(-10)
+        self.assertEqual(player.position, 0)
+        with patch.object(app.sp, "Popen", side_effect=OSError("missing device")):
+            player.play()
+        self.assertIn("missing device", player.error)
+        player.clear()
+        self.assertIsNone(player.path)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "ffplay")),
+                         "FFmpeg, FFprobe and FFplay are required")
+    def test_real_player_transport_and_file_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "音楽 with spaces.mp3"
+            app.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=12", str(path))
+            timing = app.inspect_playback(path)
+            digest = app.file_digest(path)
+            player = app.AudioPlayer()
+            self.addCleanup(player.clear)
+
+            def wait_for(predicate, timeout=5):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    player.poll()
+                    if predicate():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"Playback did not reach expected state: {player.position}, {player.error}")
+
+            # Exercise real decoding and clocks without playing sound on the user's speakers.
+            with patch.dict(os.environ, {"SDL_AUDIODRIVER": "dummy"}):
+                player.load(path, "Synthetic", timing)
+                self.assertIsNone(player.process)
+                player.play()
+                wait_for(lambda: player.position > 0.2)
+                player.seek(10)
+                wait_for(lambda: player.position > 10.2)
+                player.pause()
+                self.assertIsNone(player.process)
+                self.assertGreater(player.position, 10)
+                player.seek(2)
+                self.assertIsNone(player.process)
+                player.play()
+                wait_for(lambda: player.position > 2.2)
+                player.stop()
+                self.assertEqual(player.position, 0)
+                player.seek(player.duration - 0.5)
+                player.play()
+                wait_for(lambda: player.process is None)
+                self.assertEqual(player.error, "")
+                self.assertEqual(player.position, player.duration)
+                player.play()
+                wait_for(lambda: 0 < player.position < 2)
+                player.clear()
+            self.assertEqual(app.file_digest(path), digest)
+            with patch.dict(os.environ, {"SDL_AUDIODRIVER": "spotify_mp3_invalid_device"}):
+                player.load(path, "Unavailable device", timing)
+                player.play()
+                wait_for(lambda: player.process is None)
+                self.assertIn("audio file and output device", player.error)
+            path.rename(path.with_name("released.mp3"))
+            with patch.dict(os.environ, {"SDL_AUDIODRIVER": "dummy"}):
+                player.load(path, "Missing", timing)
+                player.play()
+                wait_for(lambda: player.process is None)
+                self.assertTrue(player.error)
 
 
 class SubprocessTests(unittest.TestCase):

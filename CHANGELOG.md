@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (in development)
+
+- Preview downloaded audio before creating an MP3, then listen to the saved file.
+- Select an existing track to load it in the integrated player beside the cover artwork.
+- Play or pause, jump back or forward 10 seconds, and seek with the progress slider.
+- Release playback file handles before converting audio or saving edits.
+- Add playback and desktop workflow regression tests, and a `--version` command.
+
 ## 0.1.1 (in development)
 
 - Add Windows setup, usage and troubleshooting documentation.

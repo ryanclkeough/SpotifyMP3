@@ -20,6 +20,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
+__version__ = "0.2.0"
+
+
 def video_id(link):
     url = urlsplit(link.strip())
     if url.scheme not in ("http", "https"):
@@ -575,9 +578,29 @@ def probe_track(path):
                   if "front" in stream.get("tags", {}).get("comment", "").lower()), None)
     return {"artist": tags.get("artist", ""), "title": tags.get("title", ""),
             "tags": tags,
+            "playback": playback_timing(data.get("format", {})),
             "cover_indices": [stream["index"] for stream in covers],
             "front_cover": front["index"] if front else None,
             "preview_cover": (front or covers[0])["index"] if covers else None}
+
+
+def playback_timing(format_info):
+    try:
+        duration = float(format_info.get("duration", 0))
+        start = float(format_info.get("start_time", 0))
+    except (ValueError, TypeError):
+        return None
+    if math.isfinite(duration) and duration > 0 and math.isfinite(start):
+        return duration, start
+    return None
+
+
+def inspect_playback(path):
+    """Playback metadata is optional even when creation or editing succeeds."""
+    try:
+        return probe_track(path)["playback"]
+    except (OSError, ValueError, sp.SubprocessError, OperationCancelled):
+        return None
 
 
 def track_label(path, info):
@@ -1234,6 +1257,137 @@ def open_path(path):
         sp.Popen(["xdg-open", path])
 
 
+class AudioPlayer:
+    """Own one FFplay process and its reported audio clock."""
+
+    def __init__(self):
+        self.path = None
+        self.label = ""
+        self.duration = self.start_time = self.position = 0.0
+        self.error = ""
+        self.process = None
+        self.reader = None
+        self.samples = queue.Queue(maxsize=1)
+        self.clock = None
+        self.diagnostic = ""
+        self.started = 0.0
+
+    def load(self, path, label, timing):
+        self.clear()
+        self.path = Path(path)
+        self.label = label
+        if not shutil.which("ffplay"):
+            self.error = "FFplay is unavailable. Install the full FFmpeg tool suite."
+        elif timing is None:
+            self.error = "Could not read audio duration."
+        else:
+            self.duration, self.start_time = timing
+
+    def clear(self):
+        self.stop()
+        self.path = None
+        self.label = ""
+        self.duration = self.start_time = 0.0
+        self.error = ""
+
+    def _read_clock(self, stream):
+        clock = None
+        diagnostic = ""
+        with stream:
+            for line in stream:
+                # FFplay reports its actual master audio clock in seconds.
+                match = re.match(r"\s*(-?\d+(?:\.\d+)?)\s+M-A:", line)
+                if match:
+                    clock = float(match.group(1))
+                elif "fd=" not in line and line.strip("\x1b[2K\r\n "):
+                    diagnostic = line.strip()[:400]
+                else:
+                    continue
+                # Keep only the latest sample even if the GUI is briefly blocked.
+                try:
+                    self.samples.get_nowait()
+                except queue.Empty:
+                    pass
+                self.samples.put_nowait((clock, diagnostic))
+
+    def _update_position(self):
+        try:
+            self.clock, self.diagnostic = self.samples.get_nowait()
+        except queue.Empty:
+            pass
+        if self.clock is not None:
+            self.position = min(self.duration, max(self.position, self.clock - self.start_time))
+
+    def play(self):
+        if self.process is not None or self.path is None or not self.duration:
+            return
+        if self.position >= self.duration:
+            self.position = 0.0
+        self.error = ""
+        self.clock = None
+        self.diagnostic = ""
+        command = ["ffplay", "-hide_banner", "-loglevel", "warning", "-stats",
+                   "-nodisp", "-autoexit", "-vn", "-sn", "-protocol_whitelist", "file",
+                   "-ss", f"{self.position:.3f}", "-i", str(self.path)]
+        try:
+            self.process = sp.Popen(
+                command, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(sp, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+            )
+        except OSError as error:
+            self.error = f"Could not start FFplay: {error}"
+            return
+        self.reader = threading.Thread(target=self._read_clock, args=(self.process.stderr,), daemon=True)
+        self.reader.start()
+        self.started = time.monotonic()
+
+    def _reap(self):
+        self.process.wait()
+        self.reader.join()
+        self._update_position()
+        self.process = self.reader = None
+
+    def poll(self):
+        if self.process is None:
+            return
+        self._update_position()
+        result = self.process.poll()
+        if result is None:
+            if self.clock is None and time.monotonic() - self.started > 10:
+                self.pause()
+                self.error = "Playback did not start. Check the audio output device."
+            return
+        self._reap()
+        if result != 0 or self.clock is None or self.position < self.duration - 1.0:
+            self.error = "Playback failed. Check the audio file and output device."
+            if self.diagnostic:
+                self.error += " " + self.diagnostic
+        else:
+            self.position = self.duration
+
+    def pause(self):
+        if self.process is not None:
+            self.process.kill()
+            self._reap()
+
+    def stop(self):
+        self.pause()
+        self.position = 0.0
+
+    def seek(self, position):
+        playing = self.process is not None
+        self.pause()
+        self.position = min(self.duration, max(0.0, position))
+        if playing and self.position < self.duration:
+            self.play()
+
+
+def playback_time(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes}:{seconds:02d}"
+
+
 class SpotifyMP3App:
     """Desktop frontend. The worker never updates Tkinter from its own thread."""
 
@@ -1277,6 +1431,8 @@ class SpotifyMP3App:
         self.refreshing = False
         self.pending_recoveries = []
         self.reported_recoveries = set()
+        self.player = AudioPlayer()
+        self.player_dragging = False
 
         self.url_var = tk.StringVar()
         self.artist_var = tk.StringVar()
@@ -1298,6 +1454,7 @@ class SpotifyMP3App:
         self.url_entry.focus_set()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(80, self._poll_messages)
+        root.after(100, self._poll_player)
 
     def _fit_minimum(self):
         # Reserve the actual requested height of the five-row track list,
@@ -1351,6 +1508,10 @@ class SpotifyMP3App:
                         darkcolor="#ffffff", relief="flat")
         style.map("UrlIcon.TButton", background=[("disabled", "#ffffff"),
                                                    ("active", "#e9eeeb")])
+        style.configure("PlayerIcon.TButton", padding=(4, 2), borderwidth=0,
+                        background=self.bg, lightcolor=self.bg, darkcolor=self.bg)
+        style.map("PlayerIcon.TButton", background=[("disabled", self.bg),
+                                                      ("active", "#e9eeeb")])
         style.configure("CoverClose.TButton", padding=5, background="#303633",
                         borderwidth=0, bordercolor="#303633", lightcolor="#303633",
                         darkcolor="#303633", relief="flat")
@@ -1407,6 +1568,8 @@ class SpotifyMP3App:
 
     def _url_icon(self, kind, color):
         """Small monochrome symbols that look consistent without an icon font."""
+        if kind in ("play", "pause", "backward", "forward"):
+            return self._playback_icon(kind, color)
         img = self.tk.PhotoImage(width=18, height=18)
         if kind == "clear":
             for i in range(5, 13):
@@ -1439,12 +1602,39 @@ class SpotifyMP3App:
                 img.put(color, to=rect)
         return img
 
+    def _playback_icon(self, kind, color):
+        img = self.tk.PhotoImage(width=24, height=24)
+        if kind == "play":
+            for x in range(7, 19):
+                extent = (19 - x) * 0.65
+                img.put(color, to=(x, round(12 - extent), x + 1, round(12 + extent)))
+        elif kind == "pause":
+            for rect in ((6, 5, 10, 19), (14, 5, 18, 19)):
+                img.put(color, to=rect)
+        else:
+            # Mirror the curved transport arrow, leaving the seconds readable.
+            backward = kind == "backward"
+            for y in range(24):
+                for x in range(24):
+                    dx, dy = x - 11.5, y - 12.5
+                    angle = math.degrees(math.atan2(dy, dx))
+                    stroke = 8.2 <= math.hypot(dx, dy) <= 10.0 and not (-95 < angle < -27)
+                    arrow = 15 <= x <= 20 and abs(y - 4) <= (20 - x) * 0.8
+                    if stroke or arrow:
+                        target_x = 23 - x if backward else x
+                        img.put(color, to=(target_x, y, target_x + 1, y + 1))
+            for rect in ((7, 10, 9, 11), (8, 10, 10, 17), (7, 16, 11, 17),
+                         (12, 10, 16, 11), (12, 11, 13, 16),
+                         (15, 11, 16, 16), (12, 16, 16, 17)):
+                img.put(color, to=rect)
+        return img
+
     def _icon_button(self, parent, kind, label, command):
         button = self.ttk.Button(
             parent, text=label, style="UrlIcon.TButton", command=command)
         button.icons = (self._url_icon(kind, self.ink), self._url_icon(kind, "#a7ada8"))
         button.configure(image=(button.icons[0], "disabled", button.icons[1]))
-        self._tooltip(button, label)
+        self._tooltip(button, lambda: button.cget("text"))
         return button
 
     def _tooltip(self, widget, text):
@@ -1463,7 +1653,8 @@ class SpotifyMP3App:
             tip = self.tk.Toplevel(self.root)
             tip.overrideredirect(True)
             tip.geometry(f"+{widget.winfo_rootx()}+{widget.winfo_rooty() + widget.winfo_height() + 4}")
-            self.ttk.Label(tip, text=text, padding=(6, 4), relief="solid").pack()
+            label = text() if callable(text) else text
+            self.ttk.Label(tip, text=label, padding=(6, 4), relief="solid", wraplength=360).pack()
             state["window"] = tip
 
         def enter(_event=None):
@@ -1551,12 +1742,12 @@ class SpotifyMP3App:
             row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
         form = ttk.Frame(panel)
         form.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        form.columnconfigure(1, weight=1)
+        form.columnconfigure(2, weight=1)
 
         self.cover_label = ttk.Label(form, text="Cover", style="Field.TLabel")
         self.cover_label.grid(row=0, column=0, sticky="w", padx=(0, 16), pady=(0, 8))
         cover_row = self.cover_row = ttk.Frame(form)
-        cover_row.grid(row=0, column=1, sticky="ew", pady=(0, 8))
+        cover_row.grid(row=0, column=1, sticky="w", pady=(0, 8))
         self.cover_choice = ttk.Combobox(
             cover_row, state="readonly", textvariable=self.cover_mode,
             values=(self.THUMBNAIL, self.CUSTOM), width=18,
@@ -1592,15 +1783,48 @@ class SpotifyMP3App:
         self.paste_cover_button = self._icon_button(
             self.art_detail, "paste", "Paste cover image (Ctrl+P)", self.paste_cover)
         self.paste_cover_button.grid(row=1, column=1, sticky="nsew")
-        self.tk.Label(cover_row, textvariable=self.cover_name, font=(self.font, 9),
-                      background=self.bg, foreground=self.muted, width=39, height=2,
-                      wraplength=265, anchor="nw", justify="left").grid(
-            row=1, column=1, sticky="w", pady=(3, 0))
+        cover_font = self.cover_font = tkfont.Font(root=root, family=self.font, size=9)
+        cover_description = self.tk.Label(
+            cover_row, textvariable=self.cover_name, font=cover_font,
+            background=self.bg, foreground=self.muted, width=24, height=2,
+            wraplength=cover_font.measure("0" * 24), anchor="nw", justify="left")
+        cover_description.grid(row=1, column=1, sticky="w", pady=(3, 0))
+        self._tooltip(cover_description, self.cover_name.get)
+
+        player_row = self.player_row = ttk.Frame(form)
+        player_row.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=(0, 8))
+        player_row.columnconfigure(3, weight=1)
+        self.player_label = ttk.Label(player_row, text="Select or create a track to listen",
+                                      style="Subtle.TLabel", width=27)
+        self.player_label.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 2))
+        self._tooltip(self.player_label, lambda: self.player.error or self.player.label or
+                      "Select or create a track to listen")
+        self.player_back = self._icon_button(player_row, "backward", "Rewind 10 seconds",
+                                            lambda: self._jump_playback(-10))
+        self.player_play = self._icon_button(player_row, "play", "Play", self._toggle_playback)
+        self.pause_icons = (self._playback_icon("pause", self.ink),
+                            self._playback_icon("pause", "#a7ada8"))
+        self.player_forward = self._icon_button(player_row, "forward", "Fast-forward 10 seconds",
+                                               lambda: self._jump_playback(10))
+        self.player_buttons = (self.player_back, self.player_play, self.player_forward)
+        for column, button in enumerate(self.player_buttons):
+            button.configure(style="PlayerIcon.TButton")
+            button.grid(row=1, column=column, padx=(0, 2))
+        self.player_time = ttk.Label(player_row, text="0:00 / 0:00", style="Subtle.TLabel", anchor="e")
+        self.player_time.grid(row=1, column=3, sticky="e", padx=(4, 0))
+        self.player_position = self.tk.DoubleVar(value=0)
+        self.player_scale = ttk.Scale(player_row, from_=0, to=1, variable=self.player_position,
+                                      orient="horizontal", takefocus=True, command=self._scale_changed)
+        self.player_scale.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(2, 0))
+        self.player_scale.bind("<Button-1>", self._begin_seek)
+        self.player_scale.bind("<B1-Motion>", self._drag_seek)
+        self.player_scale.bind("<ButtonRelease-1>", self._end_seek)
+        self._sync_player()
 
         ttk.Label(form, text="Save to", style="Field.TLabel").grid(
             row=2, column=0, sticky="w", padx=(0, 16))
         folder_row = ttk.Frame(form)
-        folder_row.grid(row=2, column=1, sticky="ew")
+        folder_row.grid(row=2, column=1, columnspan=2, sticky="ew")
         folder_row.columnconfigure(0, weight=1)
         folder_box = self.tk.Frame(folder_row, background="#ffffff", highlightthickness=1,
                                    highlightbackground=self.line)
@@ -1687,6 +1911,87 @@ class SpotifyMP3App:
             self.refresh_button, self.open_button,
         ]
 
+    def _sync_player(self):
+        player = self.player
+        available = bool(player.duration) and not self.busy
+        for widget in (*self.player_buttons, self.player_scale):
+            widget.configure(state="normal" if available else "disabled")
+        playing = player.process is not None
+        icons = self.pause_icons if playing else self.player_play.icons
+        self.player_play.configure(text="Pause" if playing else "Play",
+                                   image=(icons[0], "disabled", icons[1]))
+        label = player.label or "Select or create a track to listen"
+        if player.error:
+            label = player.error
+        if len(label) > 110:
+            label = label[:107] + "…"
+        self.player_label.configure(text=label)
+        limit = max(1e-6, player.duration)
+        if float(self.player_scale.cget("to")) != limit:
+            self.player_scale.configure(to=limit)
+        if not self.player_dragging:
+            self.player_position.set(player.position)
+        self.player_time.configure(text=f"{playback_time(self.player_position.get())} / "
+                                        f"{playback_time(player.duration)}")
+
+    def _poll_player(self):
+        if self.closing:
+            return
+        self.player.poll()
+        self._sync_player()
+        self.root.after(100, self._poll_player)
+
+    def _load_player(self, path, label, timing):
+        self.player_dragging = False
+        self.player.load(path, label, timing)
+        self._sync_player()
+
+    def _clear_player(self):
+        self.player_dragging = False
+        self.player.clear()
+        self._sync_player()
+
+    def _toggle_playback(self):
+        if self.busy:
+            return
+        if self.player.process is None:
+            self.player.play()
+        else:
+            self.player.pause()
+        self._sync_player()
+
+    def _jump_playback(self, seconds):
+        if not self.busy:
+            self.player.poll()
+            self.player.seek(self.player.position + seconds)
+            self._sync_player()
+
+    def _scale_changed(self, value):
+        if not self.busy and not self.player_dragging:
+            self.player.seek(float(value))
+            self._sync_player()
+
+    def _begin_seek(self, event):
+        if not self.busy and self.player.duration:
+            self.player_scale.focus_set()
+            self.player_dragging = True
+            self._drag_seek(event)
+        return "break"
+
+    def _drag_seek(self, event):
+        if self.player_dragging:
+            self.player_position.set(self.player_scale.get(event.x, event.y))
+            self._sync_player()
+        return "break"
+
+    def _end_seek(self, event):
+        if self.player_dragging:
+            self._drag_seek(event)
+            self.player_dragging = False
+            self.player.seek(self.player_position.get())
+            self._sync_player()
+        return "break"
+
     def _current_video_key(self):
         try:
             return video_id(self.url_var.get())
@@ -1724,6 +2029,7 @@ class SpotifyMP3App:
             self.messagebox.showerror("Could not load details", str(error), parent=self.root)
             return
         self.operation = "preview"
+        self._clear_player()
         self.status_var.set("Loading video details…")
         self._set_busy(True)
         self._start_worker(self._preview_worker, url)
@@ -1733,6 +2039,7 @@ class SpotifyMP3App:
             details = load_video_details(
                 url, status=lambda msg: self.messages.put(("status", msg)),
                 retain_temp=lambda temp: self.messages.put(("retained_temp", temp)))
+            details["playback"] = inspect_playback(details["audio"])
             self.messages.put(("preview_complete", details))
         except Exception as error:
             self.messages.put(("error", describe_error(error)))
@@ -1953,6 +2260,13 @@ class SpotifyMP3App:
     def set_folder(self, folder):
         if self.editing_path is not None:
             self.clear_workspace(focus=False)
+        elif self.video_preview is not None:
+            # The prepared audio still belongs to the draft, even when the
+            # destination changes. Reset playback and keep that preview usable.
+            self.player.stop()
+            self._sync_player()
+        else:
+            self._clear_player()
         self.folder = Path(folder).expanduser().resolve()
         self.folder_var.set(str(self.folder))
         try:
@@ -2096,6 +2410,7 @@ class SpotifyMP3App:
         if path is None or path == self.editing_path:
             return
         self.operation = "select"
+        self._clear_player()
         self.status_var.set("Reading track…")
         self._set_busy(True)
         self._start_worker(self._select_worker, path)
@@ -2137,6 +2452,7 @@ class SpotifyMP3App:
         self._set_cover_modes(self.KEEP)
         self._sync_mode()
         self.status_var.set("Editing existing track. Save changes or Clear.")
+        self._load_player(path, track_label(path, info), info["playback"])
 
     def _set_cover_modes(self, mode):
         self._last_cover_mode = mode
@@ -2164,7 +2480,7 @@ class SpotifyMP3App:
         # never resizes the window or shifts the surrounding layout.
         self.paste_link_button.configure(state="disabled" if editing or self.busy else "normal")
         self.clear_button.configure(state="normal" if not self.busy and
-                                    (editing or self.url_var.get().strip()) else "disabled")
+                                    (editing or self.url_var.get().strip() or self.player.path) else "disabled")
         self.load_button.grid()
 
         # Hide the entire song-specific form until a preview is ready or
@@ -2173,12 +2489,14 @@ class SpotifyMP3App:
             self.metadata_panel.grid()
             self.cover_label.grid()
             self.cover_row.grid()
+            self.player_row.grid_configure(column=2, columnspan=1, padx=(12, 0))
             self.download_button.grid()
         else:
             self.metadata_panel.grid_remove()
             self.cover_label.grid_remove()
             self.cover_row.grid_remove()
             self.art_detail.grid_remove()
+            self.player_row.grid_configure(column=0, columnspan=3, padx=0)
             self.download_button.grid_remove()
         # Reserve the same action-row space in both new and existing track forms.
         self.actions.rowconfigure(0, minsize=self.edit_warning.winfo_reqheight() if show_details else 0)
@@ -2208,6 +2526,8 @@ class SpotifyMP3App:
 
     def _discard_prepared(self):
         details = self.video_preview
+        if details and details.get("audio") is not None and details["audio"] == self.player.path:
+            self._clear_player()
         self.video_preview = None
         self._cleanup_drafts(details)
 
@@ -2225,6 +2545,7 @@ class SpotifyMP3App:
     def clear_workspace(self, focus=True):
         if self.busy:
             return
+        self._clear_player()
         self.editing_path = self.editing_signature = self.editing_info = None
         self.editing_digest = None
         self._discard_prepared()
@@ -2266,6 +2587,10 @@ class SpotifyMP3App:
 
     def _set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self.player_dragging = False
+            self.player.pause()
+        self._sync_player()
         for widget in self.controls:
             state = "readonly" if widget is self.cover_choice else "normal"
             widget.configure(state="disabled" if busy else state)
@@ -2366,7 +2691,8 @@ class SpotifyMP3App:
                 details, dest, cover, status=lambda msg: self.messages.put(("status", msg)),
                 artist_override=artist, title_override=title,
             )
-            self.messages.put(("complete", mp3))
+            self.messages.put(("complete", (mp3, "Saved MP3 · " + artist + " - " + title,
+                                            inspect_playback(mp3))))
         except Exception as error:
             self.messages.put(("error", describe_error(error)))
 
@@ -2409,6 +2735,8 @@ class SpotifyMP3App:
                         self.title_var.set(data["title"])
                         self.operation = None
                         self._set_busy(False)
+                        self._load_player(data["audio"], "Draft · " + data["artist"] + " - " + data["title"],
+                                          data["playback"])
                         self.status_var.set("Audio ready. Review and create MP3." if data["jpeg"]
                                             else "Audio ready. Choose a custom cover.")
                     else:
@@ -2417,11 +2745,17 @@ class SpotifyMP3App:
                         self._set_busy(False)
                         self.status_var.set("Link changed. Load the new details.")
                 elif kind in ("complete", "edit_complete", "edit_unchanged"):
+                    playback = data if kind == "complete" else None
+                    if playback is not None:
+                        data = playback[0]
                     self.tag_cache.pop(data, None)
                     self.operation = None
                     self._set_busy(False)
                     self.clear_workspace()
                     self.refresh_tracks()
+                    if playback is not None:
+                        self._load_player(*playback)
+                        self._sync_mode()
                     self.status_var.set({"complete": "MP3 saved.", "edit_complete": "Track updated.",
                                          "edit_unchanged": "No changes to save."}[kind])
                 elif kind == "folder_batch":
@@ -2495,6 +2829,7 @@ class SpotifyMP3App:
 
     def _finish_close(self, pending_preview=None):
         self.closing = True
+        self._clear_player()
         self.progress.stop()
         self._cleanup_drafts(pending_preview, self.video_preview)
         self.video_preview = None
@@ -2516,7 +2851,9 @@ def gui_main():
 
 if __name__ == "__main__":
     try:
-        if "--cli" in sys.argv:
+        if "--version" in sys.argv:
+            print(f"SpotifyMP3 {__version__}")
+        elif "--cli" in sys.argv:
             cli_main()
         else:
             gui_main()
