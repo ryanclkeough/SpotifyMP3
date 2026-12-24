@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 (in development)
+
+- Rename the library to Local Tracks. Use the plain folder icon to change the library and save destination, or the folder with an outward arrow to open the current folder.
+- Enable Save changes only when the artist, title, or cover differs from the selected track. Use Ctrl+Z and Ctrl+Y to undo and redo unsaved edits in the current editor.
+- Replace Load details with Cancel while a link is loading. Cancelling keeps the app open and leaves the link ready to retry.
+- Prepare the larger cover preview alongside the thumbnail so clicking the artwork opens it without another conversion.
+- Click a spot on the expanded cover to zoom in 3×. Drag to pan, click again to zoom out, or close with the X or an outside click.
+- Share MP3 creation and verification between the desktop and command-line workflows. Both check tags and artwork before saving a new file.
+
 ## 0.3.0 (in development)
 
 - Add GitHub Actions for automated Windows regression tests, syntax checks, Ruff linting, code coverage and Pylint maintainability reports.

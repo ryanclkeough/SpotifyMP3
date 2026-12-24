@@ -55,8 +55,8 @@ Run `python SpotifyMP3.py --version` to check which version you have.
 
 ## Create a track
 
-1. Pick a folder for your music using **Choose folder** above the downloaded
-   music list. The default is `Music\Spotify Local` under your home folder.
+1. Pick a folder for your music using the folder icon above the **Local Tracks**
+   list. The default is `Music\Spotify Local` under your home folder.
 2. Paste a link to a YouTube video and press Enter or **Load details** to get
    the audio, song details and thumbnail. Individual video links from playlists
    work too, but playlist-only links are unsupported.
@@ -64,24 +64,35 @@ Run `python SpotifyMP3.py --version` to check which version you have.
    detected value. Keep the thumbnail, browse for a picture or press **Ctrl+P**
    to paste one. If there's no thumbnail, choose your own cover.
    Press the Play icon beside the cover to preview the downloaded audio.
-   The **Save to** section appears here, with options to choose or reset the folder.
+   **Save to** shows the destination and lets you reset it to the default.
+   The plain folder icon beside Refresh changes the folder for Local Tracks and
+   new MP3s. The folder with the outward arrow opens the current folder in Explorer.
 4. Click **Create MP3**. The app checks the tags and cover before saving and
    refuses to overwrite an existing file. If conversion fails, you can retry
    using the already downloaded audio. Once the MP3 is saved, select it in
-   the downloaded music list to listen again.
+   the **Local Tracks** list to listen again.
 5. In Spotify Desktop, enable Local Files and add your music folder as a source.
 
-If you need to cancel a download or save, close the window and confirm the
-cancellation. The app will exit once the operation is safe to stop. Tool
-operations also have time limits.
+While a link is loading, **Cancel** replaces **Load details**. Click it to stop
+loading and keep the link ready to retry. To cancel a save and exit, close the window and confirm. The app
+waits until the operation is safe to stop. Tool operations also have time limits.
 
 ## Edit a local MP3
 
-The downloaded music list includes MP3s directly in your selected folder,
+The **Local Tracks** list includes MP3s directly in your selected folder,
 including those created with other apps. Select a song, update its details or
 cover art and click **Save changes**. Leave either text field blank to keep its
-current tag. Click **X** or press Esc while the track
-list has focus to discard your edits.
+current tag. **Save changes** is available when the artist, title, or cover has
+changed. Selecting another track, clicking the selected track again, or clearing
+the editor discards unsaved edits.
+
+Use **Ctrl+Z** to undo and **Ctrl+Y** to redo artist, title, and cover changes
+in the current editor, including while preparing a new track. The history ends
+when you save or leave that track.
+
+Click the cover thumbnail to open a larger preview. Click a spot on the image
+to zoom in 3× around it, then drag to pan. Click again to zoom out. Use the X or
+click outside the preview to close it.
 
 Selecting a song also loads it into the player. Use Play and Pause to listen
 or resume from your current position, the curved rewind and fast-forward icons
@@ -101,8 +112,8 @@ or players that might be using the files.
 <details>
 <summary>How the app handles files</summary>
 
-New tracks use LAME V0. The desktop app checks the tags with FFprobe and compares the
-embedded cover with the chosen JPEG before saving. It also checks for filename
+New tracks use LAME V0. Both the desktop and command-line workflows check the
+tags with FFprobe and compare the embedded cover with the chosen JPEG before saving. It also checks for filename
 collisions before creating a new file.
 
 For edits, the app verifies the encoded audio, artwork and unrelated metadata

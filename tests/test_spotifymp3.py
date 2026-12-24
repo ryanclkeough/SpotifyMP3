@@ -541,10 +541,12 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             }), encoding="utf-8")
 
         with patch.object(app, "run_tool", side_effect=fake_download):
-            draft = app.load_video_details("https://youtu.be/abcdefghijk")
+            with patch.object(app, "render_cover_preview_pair", side_effect=OSError("Popup unavailable")):
+                draft = app.load_video_details("https://youtu.be/abcdefghijk")
             self.addCleanup(app.release_prepared, draft)
             self.assertEqual(list(self.library.iterdir()), [])
             self.assertTrue(draft["png"])
+            self.assertIsNone(draft["expanded"])
             with self.assertRaises((OSError, subprocess.SubprocessError)):
                 app.save_prepared(draft, self.library, custom_cover=self.library / "missing.jpg")
             self.assertTrue(draft["audio"].exists())
@@ -584,7 +586,7 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             self.assertFalse(draft_folder.exists())
         self.assert_no_staging()
 
-    def test_cli_creation_collision(self):
+    def test_cli_verifies_before_publication_and_refuses_collisions(self):
         run_tool = app.run_tool
         destination = self.library / "Artist - Synthetic [abcdefghijk].mp3"
 
@@ -602,6 +604,11 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 destination.write_bytes(b"existing file")
 
         with patch.object(app, "run_tool", side_effect=fake_download):
+            with patch.object(app, "track_stream_hashes", return_value=("audio", "wrong cover")):
+                with self.assertRaisesRegex(ValueError, "verify"):
+                    app.save("https://youtu.be/abcdefghijk", self.library, custom_cover=self.front)
+                self.assertFalse(destination.exists())
+                self.assert_no_staging()
             with self.assertRaises(FileExistsError):
                 app.save("https://youtu.be/abcdefghijk", self.library, custom_cover=self.front,
                          status=competing_creation)
@@ -627,6 +634,9 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         app.store_output_folder(config, output)
         source = self.library / "source.wav"
         app.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=12", str(source))
+        thumbnail = self.library / "thumbnail.jpg"
+        app.ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240",
+                   "-frames:v", "1", str(thumbnail))
         gui = app.SpotifyMP3App(root, config)
         gui.messagebox = Mock()
         run_tool = app.run_tool
@@ -638,7 +648,7 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             retrievals.append(command)
             folder = kwargs["cwd"]
             shutil.copyfile(source, folder / "preview.wav")
-            shutil.copyfile(self.front, folder / "preview.jpg")
+            shutil.copyfile(thumbnail, folder / "preview.jpg")
             (folder / "preview.info.json").write_text(json.dumps({
                 "id": "abcdefghijk", "ext": "wav", "artist": "Artist", "track": "Synthetic"
             }), encoding="utf-8")
@@ -659,18 +669,61 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 wait_for(lambda: not gui.refreshing)
                 self.assertFalse(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.pack_info())
-                with patch.object(gui.dialog, "askdirectory", return_value=str(output)) as chooser:
+                alternate = self.library / "alternate"
+                alternate.mkdir()
+                alternate_track = self.make_track()
+                alternate_track = alternate_track.rename(alternate / alternate_track.name)
+                with patch.object(gui.dialog, "askdirectory", return_value=str(alternate)) as chooser:
                     gui.choose_library_button.invoke()
                     chooser.assert_called_once()
                 wait_for(lambda: not gui.refreshing)
-                gui.url_var.set("https://youtu.be/abcdefghijk")
+                self.assertEqual(list(gui.tracks.values()), [alternate_track])
+                self.assertEqual(app.load_output_folder(config), alternate)
+                with patch.object(app, "open_path") as open_folder:
+                    gui.open_folder_button.invoke()
+                    open_folder.assert_called_once_with(alternate)
+                self.assertEqual(app.load_output_folder(config), alternate)
+                with patch.object(gui.dialog, "askdirectory", return_value=str(output)):
+                    gui.choose_library_button.invoke()
+                wait_for(lambda: not gui.refreshing)
+                link = "https://youtu.be/abcdefghijk"
+                gui.url_var.set(link)
                 self.assertFalse(gui.song_form.grid_info())
+                cancelled_folders = []
+
+                def wait_for_cancel(command, **kwargs):
+                    self.assertEqual(command[0], "yt-dlp")
+                    cancelled_folders.append(kwargs["cwd"])
+                    app.tool_context.cancel.wait(5)
+                    app.check_cancelled()
+                    raise AssertionError("Preview worker did not receive cancellation")
+
+                with patch.object(app, "run_tool", side_effect=wait_for_cancel):
+                    gui.start_preview()
+                    self.assertTrue(gui.cancel_preview_button.grid_info())
+                    self.assertFalse(gui.load_button.grid_info())
+                    gui.cancel_preview_button.invoke()
+                    self.assertTrue(gui.cancel_preview_button.instate(["disabled"]))
+                    wait_for(lambda: not gui.busy)
+                self.assertEqual(gui.url_var.get(), link)
+                self.assertTrue(cancelled_folders)
+                self.assertFalse(cancelled_folders[0].exists())
+                self.assertFalse(gui.cancel_preview_button.grid_info())
+                self.assertTrue(gui.load_button.grid_info())
                 gui.start_preview()
+                self.assertFalse(gui.cancel_preview_button.instate(["disabled"]))
                 self.assertFalse(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.instate(("disabled",)))
                 wait_for(lambda: not gui.busy)
                 self.assertTrue(gui.song_form.grid_info())
-                self.assertFalse(gui.choose_library_button.winfo_manager())
+                self.assertTrue(gui.choose_library_button.pack_info())
+                with (patch.object(gui, "_show_expanded_cover") as popup,
+                      patch.object(gui, "_start_worker") as worker):
+                    gui.expand_cover()
+                    popup.assert_called_once_with(gui.video_preview["expanded"])
+                    self.assertTrue(gui.video_preview["expanded"].startswith(b"\x89PNG"))
+                    worker.assert_not_called()
+                    self.assertFalse(gui.busy)
                 draft = gui.video_preview["audio"]
                 self.assertEqual(gui.player.path, draft)
                 self.assertIsNone(gui.player.process)
@@ -761,15 +814,70 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 wait_for(lambda: not gui.busy and gui.editing_path == saved)
                 self.assertIsNone(gui.player.process)
                 self.assertEqual(gui.player.path, saved)
+                with (patch.object(gui, "_show_expanded_cover") as popup,
+                      patch.object(gui, "_start_worker") as worker):
+                    gui.expand_cover()
+                    popup.assert_called_once_with(gui.selected_track.info["expanded"])
+                    worker.assert_not_called()
+                    self.assertFalse(gui.busy)
                 self.assertTrue(gui.song_form.grid_info())
-                self.assertFalse(gui.choose_library_button.winfo_manager())
+                self.assertTrue(gui.choose_library_button.pack_info())
                 gui.player_play.invoke()
                 wait_for(lambda: gui.player.position > 0.2)
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                cover_stream = gui.selected_track.info["front_cover"]
+                jpeg = app.ffmpeg(
+                    "-i", str(saved), "-map", f"0:{cover_stream}", "-c:v", "copy",
+                    "-f", "image2pipe", "-",
+                ).stdout
+                identical = self.library / "identical.jpg"
+                identical.write_bytes(jpeg)
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(identical)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
+                identical_cover = gui.custom_cover
+                self.assertIsNotNone(identical_cover)
+                self.assertEqual(gui.cover_mode.get(), gui.CUSTOM)
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(self.custom)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.undo_edit(event=object())
+                self.assertIs(gui.custom_cover, identical_cover)
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.redo_edit(event=object())
+                self.assertEqual(gui.custom_cover.label, self.custom.name)
+                gui.cover_mode.set(gui.KEEP)
+                gui._cover_changed()
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("  ")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
                 gui.title_var.set("Edited")
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("Synthetic")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("Edited")
+                gui.undo_edit(event=object())
+                self.assertEqual(gui.title_var.get(), "Synthetic")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.redo_edit(event=object())
+                self.assertEqual(gui.title_var.get(), "Edited")
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.undo_edit(event=object())
+                gui.title_var.set("Edited")
+                self.assertFalse(gui.redo_edits)
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(identical)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
+                self.assertTrue(gui.download_button.instate(["!disabled"]))
                 gui.start_edit()
                 self.assertIsNone(gui.player.process)
                 wait_for(lambda: not gui.busy and not gui.refreshing)
-                self.assertEqual(app.probe_track(saved)["title"], "Edited")
+                saved_info = app.probe_track(saved)
+                self.assertEqual(saved_info["title"], "Edited")
+                saved_cover = app.track_stream_hashes(saved, [saved_info["front_cover"]])[1]
+                self.assertEqual(saved_cover, app.file_digest(identical).hex())
                 self.assertIsNone(gui.player.path)
                 self.assertFalse(gui.song_form.grid_info())
                 gui.messagebox.showerror.assert_not_called()
@@ -807,14 +915,64 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         kind, cover = worker.messages.get_nowait()
         self.assertEqual(kind, "cover_complete")
         self.assertTrue(cover.preview.startswith(b"\x89PNG"))
-        thread = threading.Thread(target=app.SpotifyMP3App._expand_cover_worker,
-                                  args=(worker, cover.jpeg, "0:v:0", 520))
-        thread.start()
-        thread.join(timeout=20)
-        self.assertFalse(thread.is_alive())
-        kind, image = worker.messages.get_nowait()
-        self.assertEqual(kind, "cover_expanded")
-        self.assertTrue(image.startswith(b"\x89PNG"))
+        self.assertTrue(cover.expanded.startswith(b"\x89PNG"))
+
+    def test_cover_preview_failure_keeps_usable_artwork(self):
+        with patch.object(app, "render_cover_preview_pair", side_effect=OSError("Popup unavailable")):
+            cover = app.prepare_custom_cover(self.front, self.front.name)
+        self.assertTrue(cover.preview.startswith(b"\x89PNG"))
+        self.assertIsNone(cover.expanded)
+
+        with patch.object(app, "render_cover_previews", side_effect=OSError("Previews unavailable")):
+            cover = app.prepare_custom_cover(self.front, self.front.name)
+        self.assertTrue(cover.jpeg.startswith(b"\xff\xd8"))
+        self.assertFalse(cover.preview)
+        self.assertIsNone(cover.expanded)
+
+    def test_expanded_cover_zoom_and_dismissal(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk desktop unavailable: {error}")
+        try:
+            root.withdraw()
+            gui = SimpleNamespace(root=root, tk=tk, ttk=ttk, line="#888888", bg="#ffffff")
+            gui._url_icon = lambda kind, color: app.SpotifyMP3App._url_icon(gui, kind, color)
+            _, expanded = app.render_cover_previews(self.front)
+            app.SpotifyMP3App._show_expanded_cover(gui, expanded)
+            root.update()
+            popup = next(widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel))
+            canvas = next(widget for widget in popup.winfo_children() if isinstance(widget, tk.Canvas))
+            item, = canvas.find_all()
+            normal = canvas.itemcget(item, "image")
+            canvas.event_generate("<ButtonRelease-1>", x=10, y=10)
+            zoomed = canvas.itemcget(item, "image")
+            self.assertNotEqual(zoomed, normal)
+            self.assertEqual(canvas.coords(item), [-20.0, -20.0])
+            canvas.event_generate("<ButtonPress-1>", x=10, y=10)
+            canvas.event_generate("<B1-Motion>", x=35, y=27)
+            canvas.event_generate("<ButtonRelease-1>", x=35, y=27)
+            self.assertEqual(canvas.itemcget(item, "image"), zoomed)
+            self.assertEqual(canvas.coords(item), [0.0, -3.0])
+            canvas.event_generate("<ButtonRelease-1>", x=10, y=10)
+            self.assertEqual(canvas.itemcget(item, "image"), normal)
+            self.assertEqual(canvas.coords(item), [0.0, 0.0])
+            popup.event_generate("<ButtonPress-1>", x=-5, y=-5,
+                                 rootx=popup.winfo_rootx() - 5, rooty=popup.winfo_rooty() - 5)
+            self.assertFalse(popup.winfo_exists())
+
+            app.SpotifyMP3App._show_expanded_cover(gui, expanded)
+            root.update()
+            popup = next(widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel))
+            self.assertIs(popup.focus_displayof(), popup)
+            popup.event_generate("<Escape>")
+            self.assertFalse(popup.winfo_exists())
+            self.assertIsNone(root.grab_current())
+        finally:
+            root.destroy()
 
     def test_library_worker_returns_bounded_batches_and_recovery_paths(self):
         for index in range(125):
@@ -903,7 +1061,7 @@ class WorkspaceTests(unittest.TestCase):
         gui.pending_recoveries = []
         gui.pending_cleanup = []
         gui.closing = False
-        gui.editing_path = gui.video_preview = None
+        gui.selected_track = gui.video_preview = None
         gui._current_video_key = lambda: None
         gui._set_busy = Mock()
         gui.messages = queue.Queue()
