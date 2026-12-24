@@ -163,11 +163,16 @@ clipboard capture, Spotify indexing and manual desktop layout remain unverified.
 ## Continuous integration
 
 GitHub Actions runs on pull requests into `main`, pushes to `main`, and manual
-requests from the Actions tab. Windows tests and Ruff linting are intended to
-be required checks. Pylint reports maintainability findings and coverage.py
-reports branch and statement coverage without enforcing a minimum yet.
-CodeQL scans public repositories on the same events and weekly. Dependabot
-checks Python and GitHub Actions dependencies weekly.
+requests from the Actions tab.
+
+- Use **Windows tests** and **Python lint** as the required checks for merging
+  into `main`. Both appear in the pull request's checks summary.
+- Open **Windows tests → Report coverage** in the Actions run to see branch and
+  statement coverage. Coverage has no minimum, and **Code smells (advisory)**
+  reports Pylint findings for review.
+- CodeQL runs on the same events and weekly when the repository is public.
+  Check **Actions → CodeQL** for scan status and **Security → Code scanning**
+  for findings. Dependabot checks Python and GitHub Actions dependencies weekly.
 
 To run the CI checks locally, install the development dependencies in a virtual
 environment and ensure FFmpeg, FFprobe and FFplay are on PATH.
