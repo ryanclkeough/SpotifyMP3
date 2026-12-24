@@ -584,7 +584,7 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             self.assertFalse(draft_folder.exists())
         self.assert_no_staging()
 
-    def test_cli_creation_collision(self):
+    def test_cli_verifies_before_publication_and_refuses_collisions(self):
         run_tool = app.run_tool
         destination = self.library / "Artist - Synthetic [abcdefghijk].mp3"
 
@@ -602,6 +602,11 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 destination.write_bytes(b"existing file")
 
         with patch.object(app, "run_tool", side_effect=fake_download):
+            with patch.object(app, "track_stream_hashes", return_value=("audio", "wrong cover")):
+                with self.assertRaisesRegex(ValueError, "verify"):
+                    app.save("https://youtu.be/abcdefghijk", self.library, custom_cover=self.front)
+                self.assertFalse(destination.exists())
+                self.assert_no_staging()
             with self.assertRaises(FileExistsError):
                 app.save("https://youtu.be/abcdefghijk", self.library, custom_cover=self.front,
                          status=competing_creation)
@@ -659,18 +664,54 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 wait_for(lambda: not gui.refreshing)
                 self.assertFalse(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.pack_info())
-                with patch.object(gui.dialog, "askdirectory", return_value=str(output)) as chooser:
+                alternate = self.library / "alternate"
+                alternate.mkdir()
+                alternate_track = self.make_track()
+                alternate_track = alternate_track.rename(alternate / alternate_track.name)
+                with patch.object(gui.dialog, "askdirectory", return_value=str(alternate)) as chooser:
                     gui.choose_library_button.invoke()
                     chooser.assert_called_once()
                 wait_for(lambda: not gui.refreshing)
-                gui.url_var.set("https://youtu.be/abcdefghijk")
+                self.assertEqual(list(gui.tracks.values()), [alternate_track])
+                self.assertEqual(app.load_output_folder(config), alternate)
+                with patch.object(app, "open_path") as open_folder:
+                    gui.open_folder_button.invoke()
+                    open_folder.assert_called_once_with(alternate)
+                self.assertEqual(app.load_output_folder(config), alternate)
+                with patch.object(gui.dialog, "askdirectory", return_value=str(output)):
+                    gui.choose_library_button.invoke()
+                wait_for(lambda: not gui.refreshing)
+                link = "https://youtu.be/abcdefghijk"
+                gui.url_var.set(link)
                 self.assertFalse(gui.song_form.grid_info())
+                cancelled_folders = []
+
+                def wait_for_cancel(command, **kwargs):
+                    self.assertEqual(command[0], "yt-dlp")
+                    cancelled_folders.append(kwargs["cwd"])
+                    app.tool_context.cancel.wait(5)
+                    app.check_cancelled()
+                    raise AssertionError("Preview worker did not receive cancellation")
+
+                with patch.object(app, "run_tool", side_effect=wait_for_cancel):
+                    gui.start_preview()
+                    self.assertTrue(gui.cancel_preview_button.grid_info())
+                    self.assertFalse(gui.load_button.grid_info())
+                    gui.cancel_preview_button.invoke()
+                    self.assertTrue(gui.cancel_preview_button.instate(["disabled"]))
+                    wait_for(lambda: not gui.busy)
+                self.assertEqual(gui.url_var.get(), link)
+                self.assertTrue(cancelled_folders)
+                self.assertFalse(cancelled_folders[0].exists())
+                self.assertFalse(gui.cancel_preview_button.grid_info())
+                self.assertTrue(gui.load_button.grid_info())
                 gui.start_preview()
+                self.assertFalse(gui.cancel_preview_button.instate(["disabled"]))
                 self.assertFalse(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.instate(("disabled",)))
                 wait_for(lambda: not gui.busy)
                 self.assertTrue(gui.song_form.grid_info())
-                self.assertFalse(gui.choose_library_button.winfo_manager())
+                self.assertTrue(gui.choose_library_button.pack_info())
                 draft = gui.video_preview["audio"]
                 self.assertEqual(gui.player.path, draft)
                 self.assertIsNone(gui.player.process)
@@ -762,10 +803,46 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 self.assertIsNone(gui.player.process)
                 self.assertEqual(gui.player.path, saved)
                 self.assertTrue(gui.song_form.grid_info())
-                self.assertFalse(gui.choose_library_button.winfo_manager())
+                self.assertTrue(gui.choose_library_button.pack_info())
                 gui.player_play.invoke()
                 wait_for(lambda: gui.player.position > 0.2)
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                cover_stream = gui.selected_track.info["front_cover"]
+                jpeg = app.ffmpeg(
+                    "-i", str(saved), "-map", f"0:{cover_stream}", "-c:v", "copy",
+                    "-f", "image2pipe", "-",
+                ).stdout
+                gui.cover_mode.set(gui.CUSTOM)
+                gui.custom_cover = app.PreparedCover(jpeg, b"", "Identical cover")
+                gui._cover_changed()
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.custom_cover = app.prepare_custom_cover(self.custom, "New cover")
+                gui._cover_changed()
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.undo_edit(event=object())
+                self.assertEqual(gui.custom_cover.jpeg, jpeg)
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.redo_edit(event=object())
+                self.assertEqual(gui.custom_cover.label, "New cover")
+                gui.cover_mode.set(gui.KEEP)
+                gui._cover_changed()
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("  ")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
                 gui.title_var.set("Edited")
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("Synthetic")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.title_var.set("Edited")
+                gui.undo_edit(event=object())
+                self.assertEqual(gui.title_var.get(), "Synthetic")
+                self.assertTrue(gui.download_button.instate(["disabled"]))
+                gui.redo_edit(event=object())
+                self.assertEqual(gui.title_var.get(), "Edited")
+                self.assertFalse(gui.download_button.instate(["disabled"]))
+                gui.undo_edit(event=object())
+                gui.title_var.set("Edited")
+                self.assertFalse(gui.redo_edits)
                 gui.start_edit()
                 self.assertIsNone(gui.player.process)
                 wait_for(lambda: not gui.busy and not gui.refreshing)
@@ -903,7 +980,7 @@ class WorkspaceTests(unittest.TestCase):
         gui.pending_recoveries = []
         gui.pending_cleanup = []
         gui.closing = False
-        gui.editing_path = gui.video_preview = None
+        gui.selected_track = gui.video_preview = None
         gui._current_video_key = lambda: None
         gui._set_busy = Mock()
         gui.messages = queue.Queue()

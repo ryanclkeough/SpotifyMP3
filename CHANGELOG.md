@@ -4,6 +4,10 @@
 
 - Add GitHub Actions for automated Windows regression tests, syntax checks, Ruff linting, code coverage and Pylint maintainability reports.
 - Configure CodeQL security scans and weekly Dependabot dependency updates.
+- Rename the library to Local Tracks. Use the plain folder icon to change the library and save destination, or the folder with an outward arrow to open the current folder.
+- Enable Save changes only when the artist, title, or cover differs from the selected track. Use Ctrl+Z and Ctrl+Y to undo and redo unsaved edits in the current editor.
+- Replace Load details with Cancel while a link is loading. Cancelling keeps the app open and leaves the link ready to retry.
+- Share MP3 creation and verification between the desktop and command-line workflows. Both check tags and artwork before saving a new file.
 
 ## 0.2.0 (in development)
 

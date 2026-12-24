@@ -444,6 +444,32 @@ def publish_new_file(staged, destination):
         os.link(staged, destination)
 
 
+def new_track_destination(dest, artist, title, key):
+    name = (re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", artist + " - " + title)[:115].rstrip(". ")
+            + " [" + key + "]")
+    final_mp3 = dest / (name + ".mp3")
+    if final_mp3.exists():
+        raise FileExistsError(f"Already saved: {final_mp3.name}. Move or rename it before retrying.")
+    return final_mp3
+
+
+def encode_new_track(audio, jpg, staged, final_mp3, artist, title, status):
+    expected_cover = file_digest(jpg).hex()
+    status("Creating MP3 from prepared audio…")
+    make_mp3(audio, jpg, staged, artist, title)
+    info = probe_track(staged)
+    if (info["artist"] != artist or info["title"] != title
+            or info["cover_indices"] != [info["front_cover"]]
+            or track_stream_hashes(staged, info["cover_indices"])[1] != expected_cover):
+        raise ValueError("Could not verify the new MP3 tags or cover. Try creating it again.")
+    if final_mp3.exists():
+        raise FileExistsError(f"Already saved: {final_mp3.name}.")
+    status("Saving MP3…")
+    check_cancelled()
+    publish_new_file(staged, final_mp3)
+    return final_mp3
+
+
 def save_prepared(details, dest, custom_cover=None, *, artist_override="",
                   title_override="", status=lambda message: None):
     """Encode an already downloaded source locally, without another yt-dlp call."""
@@ -454,11 +480,7 @@ def save_prepared(details, dest, custom_cover=None, *, artist_override="",
     dest.mkdir(parents=True, exist_ok=True)
     artist = artist_override.strip() or details["artist"]
     title = title_override.strip() or details["title"]
-    name = (re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", artist + " - " + title)[:115].rstrip(". ")
-            + " [" + details["key"] + "]")
-    final_mp3 = dest / (name + ".mp3")
-    if final_mp3.exists():
-        raise FileExistsError(f"Already saved: {final_mp3.name}. Move or rename it before retrying.")
+    final_mp3 = new_track_destination(dest, artist, title, details["key"])
     with tempfile.TemporaryDirectory(prefix=".spotify_create_", dir=dest) as tmp:
         folder = Path(tmp)
         jpg, staged = folder / "cover.jpg", folder / "song.tmp"
@@ -469,20 +491,7 @@ def save_prepared(details, dest, custom_cover=None, *, artist_override="",
             jpg.write_bytes(details["jpeg"])
         else:
             raise ValueError("The thumbnail is unavailable. Choose a custom picture.")
-        expected_cover = file_digest(jpg).hex()
-        status("Creating MP3 from prepared audio…")
-        make_mp3(audio, jpg, staged, artist, title)
-        info = probe_track(staged)
-        if (info["artist"] != artist or info["title"] != title
-                or info["cover_indices"] != [info["front_cover"]]
-                or track_stream_hashes(staged, info["cover_indices"])[1] != expected_cover):
-            raise ValueError("Could not verify the new MP3 tags or cover. Try creating it again.")
-        if final_mp3.exists():
-            raise FileExistsError(f"Already saved: {final_mp3.name}.")
-        status("Saving MP3…")
-        check_cancelled()
-        publish_new_file(staged, final_mp3)
-    return final_mp3
+        return encode_new_track(audio, jpg, staged, final_mp3, artist, title, status)
 
 
 def save(link, dest, custom_cover=None, status=lambda message: None, *,
@@ -493,7 +502,7 @@ def save(link, dest, custom_cover=None, status=lambda message: None, *,
     with tempfile.TemporaryDirectory(prefix=".spotify_mp3_", dir=dest) as tmp:
         folder = Path(tmp)
         jpg = folder / "cover.jpg"
-        mp3 = folder / "song.mp3"
+        mp3 = folder / "song.tmp"
 
         # Prepare the supplied picture first, so an unusable file fails
         # before downloading anything. It takes precedence over the thumbnail.
@@ -527,22 +536,8 @@ def save(link, dest, custom_cover=None, status=lambda message: None, *,
         if not audio.is_file():
             raise FileNotFoundError(f"Downloaded audio could not be found: {audio.name}")
 
-        name = (
-            re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", artist + " - " + title)[:115].rstrip(". ")
-            + " [" + key + "]"
-        )
-        final_mp3 = dest / (name + ".mp3")
-        if final_mp3.exists():
-            raise FileExistsError(f"Already saved: {final_mp3.name}. Move or rename it before retrying.")
-
-        status("Embedding cover and encoding MP3…")
-        make_mp3(audio, jpg, mp3, artist, title)
-        status("Saving MP3…")
-        check_cancelled()
-        # The JPEG is a temporary input. Its bytes are already embedded in
-        # the MP3, so leave no separate artwork in the selected music folder.
-        publish_new_file(mp3, final_mp3)
-        return final_mp3
+        final_mp3 = new_track_destination(dest, artist, title, key)
+        return encode_new_track(audio, jpg, mp3, final_mp3, artist, title, status)
 
 
 
@@ -1079,6 +1074,10 @@ def track_stream_hashes(path, cover_indices):
     return hashes
 
 
+def effective_tag(value, original):
+    return value.strip() if value != original and value.strip() else original
+
+
 def update_track(path, artist="", title="", custom_cover=None, *,
                  expected_signature=None, expected_digest=None, status=lambda message: None):
     """Replace tags/artwork at the same path, without re-encoding audio."""
@@ -1102,8 +1101,8 @@ def update_track(path, artist="", title="", custom_cover=None, *,
         if file_signature(path) != signature:
             raise ValueError("The MP3 changed while being read. Original kept.")
         original = probe_track(snapshot)
-        artist = artist.strip() if artist != original["artist"] and artist.strip() else original["artist"]
-        title = title.strip() if title != original["title"] and title.strip() else original["title"]
+        artist = effective_tag(artist, original["artist"])
+        title = effective_tag(title, original["title"])
         changed_frames = set()
         if artist != original["artist"]:
             changed_frames.add("TPE1")
@@ -1193,7 +1192,8 @@ def update_track(path, artist="", title="", custom_cover=None, *,
 
 def cli_main():
     missing = False
-    for exe, package in (("yt-dlp", "yt-dlp.yt-dlp"), ("ffmpeg", "Gyan.FFmpeg")):
+    for exe, package in (("yt-dlp", "yt-dlp.yt-dlp"), ("ffmpeg", "Gyan.FFmpeg"),
+                         ("ffprobe", "Gyan.FFmpeg")):
         if not shutil.which(exe):
             print(f"Missing {exe}. Install with: winget install --id {package} -e")
             missing = True
@@ -1388,6 +1388,14 @@ def playback_time(seconds):
     return f"{minutes}:{seconds:02d}"
 
 
+@dataclass(frozen=True)
+class SelectedTrack:
+    path: Path
+    signature: tuple
+    digest: bytes
+    info: dict
+
+
 class SpotifyMP3App:
     """Desktop frontend. The worker never updates Tkinter from its own thread."""
 
@@ -1422,10 +1430,11 @@ class SpotifyMP3App:
         self.track_labels = {}
         self.sort_column = "modified"
         self.sort_descending = True
-        self.editing_path = None
-        self.editing_signature = None
-        self.editing_digest = None
-        self.editing_info = None
+        self.selected_track = None
+        self.undo_edits = []
+        self.redo_edits = []
+        self.editor_snapshot = None
+        self.restoring_edit = False
         self.tag_cache = {}
         self.scan_generation = 0
         self.refreshing = False
@@ -1444,9 +1453,12 @@ class SpotifyMP3App:
         self.status_var = tk.StringVar(value="Paste a YouTube link to get started.")
         self.count_var = tk.StringVar(value="0 tracks")
         self.cover_name = tk.StringVar()
+        self.edit_state = tk.StringVar()
 
         self._style()
         self._build()
+        self.artist_var.trace_add("write", self._sync_save_button)
+        self.title_var.trace_add("write", self._sync_save_button)
         self.url_var.trace_add("write", self._url_changed)
         self._sync_mode()
         self._cover_changed()
@@ -1455,6 +1467,10 @@ class SpotifyMP3App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(80, self._poll_messages)
         root.after(100, self._poll_player)
+
+    @property
+    def editing_path(self):
+        return self.selected_track.path if self.selected_track else None
 
     def _fit_minimum(self):
         # Reserve the actual requested height of the five-row track list,
@@ -1579,6 +1595,14 @@ class SpotifyMP3App:
             for rect in ((2, 5, 8, 7), (2, 7, 16, 8), (2, 8, 3, 15),
                          (15, 8, 16, 15), (2, 14, 16, 15)):
                 img.put(color, to=rect)
+        elif kind == "open_folder":
+            for rect in ((1, 6, 7, 8), (1, 8, 8, 9), (1, 9, 2, 16),
+                         (1, 15, 15, 16), (14, 10, 15, 16),
+                         (10, 2, 17, 4), (15, 2, 17, 9)):
+                img.put(color, to=rect)
+            for step in range(7):
+                x, y = 8 + step, 10 - step
+                img.put(color, to=(x, y, x + 2, y + 2))
         elif kind == "refresh":
             # Antialias the circular stroke against the icon-button background.
             rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
@@ -1675,17 +1699,22 @@ class SpotifyMP3App:
             self.status_var.set("Clipboard does not contain a link.")
 
     def _build(self):
-        from tkinter import font as tkfont
-
-        ttk = self.ttk
         root = self.root
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
 
-        panel = self.panel = ttk.Frame(root, padding=(20, 14, 20, 14))
+        panel = self.panel = self.ttk.Frame(root, padding=(20, 14, 20, 14))
         panel.grid(row=0, column=0, sticky="nsew")
         panel.columnconfigure(0, weight=1, minsize=660)
         panel.rowconfigure(9, weight=1)
+
+        self._build_link(panel)
+        self._build_editor(panel)
+        self._build_actions(panel)
+        self._build_library(panel)
+
+    def _build_link(self, panel):
+        ttk = self.ttk
 
         ttk.Label(panel, text="YouTube link", style="Field.TLabel").grid(
             row=1, column=0, sticky="w", pady=(0, 5))
@@ -1721,7 +1750,17 @@ class SpotifyMP3App:
         self.load_button = ttk.Button(url_row, text="Load details", width=12,
                                       command=self.start_preview)
         self.load_button.grid(row=0, column=1, sticky="ns")
+        self.cancel_preview_button = ttk.Button(
+            url_row, text="Cancel", width=12, command=self.cancel_preview)
+        self.cancel_preview_button.grid(row=0, column=1, sticky="ns")
+        self.cancel_preview_button.grid_remove()
         self.url_entry.bind("<Return>", lambda _: self.start_preview())
+
+    def _build_editor(self, panel):
+        from tkinter import font as tkfont
+
+        ttk = self.ttk
+        root = self.root
 
         metadata = self.metadata_panel = ttk.Frame(panel)
         metadata.grid(row=3, column=0, sticky="ew", pady=(8, 0))
@@ -1740,6 +1779,12 @@ class SpotifyMP3App:
                                        style="Subtle.TLabel")
         self.metadata_hint.grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        root.bind("<Control-z>", self.undo_edit)
+        root.bind("<Control-y>", self.redo_edit)
+        for entry in (self.artist_entry, self.title_entry):
+            entry.bind("<Control-z>", self.undo_edit)
+            entry.bind("<Control-y>", self.redo_edit)
+
         form = self.song_form = ttk.Frame(panel)
         form.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         form.columnconfigure(2, weight=1)
@@ -1840,48 +1885,54 @@ class SpotifyMP3App:
             font=(self.font, 10), readonlybackground="#ffffff", foreground=self.ink,
             relief="flat", borderwidth=0, highlightthickness=0)
         self.folder_entry.grid(row=0, column=0, sticky="ew", padx=(8, 2), pady=5)
-        self.browse_folder_button = self._icon_button(
-            folder_box, "folder", "Choose download folder", self.browse_folder)
-        self.browse_folder_button.grid(row=0, column=1, sticky="ns", padx=(0, 3))
         self.reset_folder_button = ttk.Button(
             folder_row, text="Default", command=self.reset_folder)
         self.reset_folder_button.grid(row=0, column=2, padx=(5, 0))
+
+    def _build_actions(self, panel):
+        ttk = self.ttk
 
         actions = self.actions = ttk.Frame(panel)
         actions.grid(row=5, column=0, sticky="ew", pady=(9, 0))
         actions.columnconfigure(0, weight=1)
         self.status_label = ttk.Label(
-            actions, textvariable=self.status_var, style="Subtle.TLabel", wraplength=205)
+            actions, textvariable=self.status_var, style="Subtle.TLabel", wraplength=400)
         self.status_label.grid(row=0, column=0, sticky="w", padx=(0, 10))
         self.download_button = ttk.Button(
             actions, style="Primary.TButton", text="Create MP3", width=13, command=self.start_download)
         self.download_button.grid(row=0, column=1, sticky="e")
-        self.edit_warning = ttk.Label(
-            actions, style="Warning.TLabel", wraplength=245, justify="left",
-            text="Spotify may list edits as new tracks. If duplicates appear, toggle Local Files off and back on.",
+        self.edit_state_label = ttk.Label(
+            actions, style="Subtle.TLabel", textvariable=self.edit_state,
         )
-        self.edit_warning.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self.edit_state_label.grid(row=0, column=1, sticky="e", padx=(0, 8))
         self.download_button.grid_configure(column=2)
-        self.edit_warning.grid_remove()
+        self.edit_state_label.grid_remove()
         self.progress = ttk.Progressbar(panel, mode="indeterminate")
         self.progress.grid(row=6, column=0, sticky="ew", pady=(7, 0))
         self.progress.grid_remove()
+
+    def _build_library(self, panel):
+        from tkinter import font as tkfont
+
+        ttk = self.ttk
+        root = self.root
 
         ttk.Separator(panel, orient="horizontal").grid(
             row=7, column=0, sticky="ew", pady=(10, 8))
 
         list_header = ttk.Frame(panel)
         list_header.grid(row=8, column=0, sticky="ew", pady=(0, 8))
-        ttk.Label(list_header, text="Downloaded music", style="Section.TLabel").pack(side="left")
+        ttk.Label(list_header, text="Local Tracks", style="Section.TLabel").pack(side="left")
         ttk.Label(list_header, textvariable=self.count_var, style="Subtle.TLabel").pack(
             side="left", padx=(8, 0))
-        self.open_button = self._icon_button(list_header, "folder", "Open folder", self.open_folder)
-        self.open_button.pack(side="right")
         self.refresh_button = self._icon_button(list_header, "refresh", "Refresh tracks", self.refresh_tracks)
+        self.open_folder_button = self._icon_button(
+            list_header, "open_folder", "Open current folder", self.open_folder)
+        self.open_folder_button.pack(side="right")
+        self.choose_library_button = self._icon_button(
+            list_header, "folder", "Choose folder", self.browse_folder)
+        self.choose_library_button.pack(side="right", padx=(0, 4))
         self.refresh_button.pack(side="right", padx=(0, 6))
-        self.choose_library_button = ttk.Button(list_header, text="Choose folder",
-                                                command=self.browse_folder)
-        self.choose_library_button.pack(side="right", padx=(0, 6))
 
         listing = ttk.Frame(panel)
         listing.grid(row=9, column=0, sticky="nsew")
@@ -1914,9 +1965,9 @@ class SpotifyMP3App:
         self.controls = [
             self.url_entry, self.paste_link_button, self.load_button, self.artist_entry, self.title_entry,
             self.cover_choice,
-            self.browse_cover_button, self.paste_cover_button, self.browse_folder_button,
+            self.browse_cover_button, self.paste_cover_button,
             self.reset_folder_button, self.download_button, self.clear_button,
-            self.refresh_button, self.open_button, self.choose_library_button,
+            self.refresh_button, self.choose_library_button, self.open_folder_button,
         ]
 
     def _sync_player(self):
@@ -2019,6 +2070,7 @@ class SpotifyMP3App:
             self.title_var.set("")
             self.custom_cover = None
             self._set_cover_modes(self.THUMBNAIL)
+            self._reset_edit_history()
             self.status_var.set("Load details for the new link.")
         self._sync_mode()
 
@@ -2039,10 +2091,17 @@ class SpotifyMP3App:
             self.messagebox.showerror("Could not load details", str(error), parent=self.root)
             return
         self.operation = "preview"
+        self.cancel_event = None
         self._clear_player()
         self.status_var.set("Loading video details…")
         self._set_busy(True)
         self._start_worker(self._preview_worker, url)
+
+    def cancel_preview(self):
+        if self.busy and self.operation == "preview" and not self.closing:
+            self.cancel_event.set()
+            self.cancel_preview_button.configure(state="disabled")
+            self.status_var.set("Cancelling…")
 
     def _preview_worker(self, url):
         try:
@@ -2051,6 +2110,8 @@ class SpotifyMP3App:
                 retain_temp=lambda temp: self.messages.put(("retained_temp", temp)))
             details["playback"] = inspect_playback(details["audio"])
             self.messages.put(("preview_complete", details))
+        except OperationCancelled:
+            self.messages.put(("preview_cancelled", None))
         except Exception as error:
             self.messages.put(("error", describe_error(error)))
 
@@ -2121,6 +2182,7 @@ class SpotifyMP3App:
 
     def _cover_changed(self, _event=None):
         mode = self._restore_cover_choice()
+        self._sync_save_button()
         if mode == self.THUMBNAIL and getattr(self, "video_preview", None) is None:
             self.preview.configure(image="", cursor="", width=1, height=1)
             self.preview_image = None
@@ -2163,7 +2225,7 @@ class SpotifyMP3App:
                 self.preview.configure(text="No preview")
             return
         if self.cover_mode.get() == self.KEEP:
-            info = self.editing_info or {}
+            info = self.selected_track.info if self.selected_track else {}
             self.cover_name.set("Embedded cover" if info.get("preview_cover") is not None else "No embedded cover")
             if info.get("preview"):
                 try:
@@ -2184,7 +2246,7 @@ class SpotifyMP3App:
                 source = self.video_preview["jpeg"]
             elif mode == self.KEEP:
                 source = self.editing_path
-                stream = f"0:{self.editing_info['preview_cover']}"
+                stream = f"0:{self.selected_track.info['preview_cover']}"
             else:
                 source = self._custom_cover_source().jpeg
             limit = min(520, self.root.winfo_screenwidth() - 80,
@@ -2257,7 +2319,7 @@ class SpotifyMP3App:
 
     def browse_folder(self):
         selected = self.dialog.askdirectory(
-            parent=self.root, title="Choose music download folder",
+            parent=self.root, title="Choose Local Tracks folder",
             initialdir=str(self.folder if self.folder.is_dir() else Path.home()),
             mustexist=True,
         )
@@ -2281,7 +2343,7 @@ class SpotifyMP3App:
         self.folder_var.set(str(self.folder))
         try:
             store_output_folder(self.config_file, self.folder)
-            self.status_var.set("Download folder saved.")
+            self.status_var.set("Local Tracks folder saved.")
         except OSError as error:
             self.status_var.set("Folder selected for this session; settings could not be saved.")
             self.messagebox.showwarning("Settings", describe_error(error), parent=self.root)
@@ -2441,6 +2503,11 @@ class SpotifyMP3App:
                     ).stdout
                 except (OSError, ValueError, sp.SubprocessError):
                     pass
+            if info["front_cover"] is not None:
+                try:
+                    info["front_digest"] = track_stream_hashes(path, [info["front_cover"]])[1]
+                except (OSError, ValueError, sp.SubprocessError):
+                    pass
             if file_signature(path) != signature:
                 raise ValueError("This MP3 changed while it was being read. Try selecting it again.")
             self.messages.put(("select_complete", (path, signature, digest, info)))
@@ -2449,10 +2516,7 @@ class SpotifyMP3App:
 
     def _finish_selection(self, path, signature, digest, info):
         self._discard_prepared()
-        self.editing_path = path
-        self.editing_signature = signature
-        self.editing_digest = digest
-        self.editing_info = info
+        self.selected_track = SelectedTrack(path, signature, digest, info)
         self.tag_cache[path] = (signature, info)
         key_match = re.search(r" \[([A-Za-z0-9_-]{11})\]$", path.stem)
         self.url_var.set("https://www.youtube.com/watch?v=" + key_match.group(1) if key_match else "")
@@ -2460,6 +2524,7 @@ class SpotifyMP3App:
         self.title_var.set(info["title"])
         self.custom_cover = None
         self._set_cover_modes(self.KEEP)
+        self._reset_edit_history()
         self._sync_mode()
         self.status_var.set("Editing existing track. Save changes or Clear.")
         self._load_player(path, track_label(path, info), info["playback"])
@@ -2491,24 +2556,28 @@ class SpotifyMP3App:
         self.paste_link_button.configure(state="disabled" if editing or self.busy else "normal")
         self.clear_button.configure(state="normal" if not self.busy and
                                     (editing or self.url_var.get().strip()) else "disabled")
-        self.load_button.grid()
+        if self.busy and self.operation == "preview":
+            self.cancel_preview_button.configure(
+                state="disabled" if self.cancel_event and self.cancel_event.is_set() else "normal")
+            self.load_button.grid_remove()
+            self.cancel_preview_button.grid()
+        else:
+            self.cancel_preview_button.grid_remove()
+            self.load_button.grid()
 
         # Hide the entire song-specific form until a preview is ready or
-        # an existing MP3 is selected. Keep folder selection accessible from
-        # the track list when the full Save to section is hidden.
+        # an existing MP3 is selected.
         if show_details:
             self.metadata_panel.grid()
             self.song_form.grid()
-            self.choose_library_button.pack_forget()
             self.download_button.grid()
         else:
             self.metadata_panel.grid_remove()
             self.song_form.grid_remove()
-            self.choose_library_button.pack(side="right", padx=(0, 6))
             self.download_button.grid_remove()
         # Reserve the same action-row space in both new and existing track forms.
-        self.actions.rowconfigure(0, minsize=self.edit_warning.winfo_reqheight() if show_details else 0)
-        self.actions.columnconfigure(1, minsize=self.edit_warning.winfo_reqwidth() + 8 if show_details else 0)
+        self.actions.rowconfigure(0, minsize=self.edit_state_label.winfo_reqheight() if show_details else 0)
+        self.actions.columnconfigure(1, minsize=self.edit_state_label.winfo_reqwidth() + 8 if show_details else 0)
 
         editable = show_details and not self.busy
         for entry in (self.artist_entry, self.title_entry, self.browse_cover_button,
@@ -2517,10 +2586,10 @@ class SpotifyMP3App:
         self.cover_choice.configure(state="readonly" if editable else "disabled")
 
         if editing:
-            self.edit_warning.grid()
+            self.edit_state_label.grid()
             hint = "Leave either blank to keep its current tag."
         else:
-            self.edit_warning.grid_remove()
+            self.edit_state_label.grid_remove()
             hint = "Review the detected details or enter your own."
         self.metadata_hint.configure(text=hint)
         button_text = "Save changes" if editing else "Create MP3"
@@ -2528,9 +2597,85 @@ class SpotifyMP3App:
             button_text = {"edit": "Saving…", "download": "Creating…"}.get(
                 self.operation, button_text)
         self.download_button.configure(
-            text=button_text, state="normal" if editable else "disabled",
+            text=button_text,
         )
         self.root.after(15, self._fit_minimum)
+        self._sync_save_button()
+
+    def _replacement_cover(self):
+        if self.cover_mode.get() != self.CUSTOM or self.custom_cover is None:
+            return None
+        existing = self.selected_track.info.get("front_digest")
+        if hashlib.sha256(self.custom_cover.jpeg).hexdigest() == existing:
+            return None
+        return self.custom_cover
+
+    def _has_pending_edit(self):
+        info = self.selected_track.info
+        return (
+            effective_tag(self.artist_var.get(), info["artist"]) != info["artist"]
+            or effective_tag(self.title_var.get(), info["title"]) != info["title"]
+            or self._replacement_cover() is not None
+        )
+
+    def _editor_values(self):
+        return (self.artist_var.get(), self.title_var.get(), self.cover_mode.get(),
+                self.custom_cover)
+
+    def _editor_active(self):
+        return self.selected_track is not None or self.video_preview is not None
+
+    def _reset_edit_history(self):
+        self.undo_edits.clear()
+        self.redo_edits.clear()
+        self.editor_snapshot = self._editor_values() if self._editor_active() else None
+
+    def _record_edit(self):
+        if not self.busy and not self.restoring_edit and self._editor_active():
+            current = self._editor_values()
+            if self.editor_snapshot is not None and current != self.editor_snapshot:
+                self.undo_edits.append(self.editor_snapshot)
+                del self.undo_edits[:-100]
+                self.redo_edits.clear()
+            self.editor_snapshot = current
+
+    def _restore_edit(self, source, destination):
+        if self.busy or not self._editor_active() or not source:
+            return
+        destination.append(self._editor_values())
+        artist, title, mode, cover = source.pop()
+        self.restoring_edit = True
+        try:
+            self.custom_cover = cover
+            self.artist_var.set(artist)
+            self.title_var.set(title)
+            self._set_cover_modes(mode)
+            self.editor_snapshot = self._editor_values()
+        finally:
+            self.restoring_edit = False
+
+    def undo_edit(self, event=None):
+        self._restore_edit(self.undo_edits, self.redo_edits)
+        return "break" if event is not None and self._editor_active() else None
+
+    def redo_edit(self, event=None):
+        self._restore_edit(self.redo_edits, self.undo_edits)
+        return "break" if event is not None and self._editor_active() else None
+
+    def _sync_save_button(self, *_args):
+        self._record_edit()
+        track = self.selected_track
+        enabled = self.video_preview is not None
+        if track is not None:
+            pending = self._has_pending_edit()
+            enabled = pending
+            if self.cover_mode.get() == self.CUSTOM and self.custom_cover is None:
+                enabled = False
+            if not self.busy:
+                self.edit_state.set("Unsaved changes" if pending else "")
+        else:
+            self.edit_state.set("")
+        self.download_button.configure(state="normal" if enabled and not self.busy else "disabled")
 
     def _discard_prepared(self):
         details = self.video_preview
@@ -2554,8 +2699,7 @@ class SpotifyMP3App:
         if self.busy:
             return
         self._clear_player()
-        self.editing_path = self.editing_signature = self.editing_info = None
-        self.editing_digest = None
+        self.selected_track = None
         self._discard_prepared()
         selected = self.tree.selection()
         if selected:
@@ -2565,6 +2709,7 @@ class SpotifyMP3App:
         self.title_var.set("")
         self.custom_cover = None
         self._set_cover_modes(self.THUMBNAIL)
+        self._reset_edit_history()
         self._sync_mode()
         self.status_var.set("Paste a YouTube link to get started.")
         if focus:
@@ -2574,7 +2719,6 @@ class SpotifyMP3App:
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             open_path(self.folder)
-            self.refresh_tracks()
         except OSError as error:
             self.messagebox.showerror("Could not open folder", str(error), parent=self.root)
 
@@ -2661,16 +2805,20 @@ class SpotifyMP3App:
         self._start_worker(self._download_worker, details, dest, cover, artist, title)
 
     def start_edit(self):
-        if self.busy or self.editing_path is None:
+        track = self.selected_track
+        if self.busy or track is None:
+            return
+        self._restore_cover_choice()
+        if not self._has_pending_edit():
             return
         try:
-            cover = None
-            if self._restore_cover_choice() == self.CUSTOM:
-                cover = self._custom_cover_source()
+            if self.cover_mode.get() == self.CUSTOM:
+                self._custom_cover_source()
+            cover = self._replacement_cover()
             if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
                 raise RuntimeError("Install FFmpeg and FFprobe: winget install --id Gyan.FFmpeg -e")
-            args = (self.editing_path, self.artist_var.get(), self.title_var.get(),
-                    cover, self.editing_signature, self.editing_digest)
+            args = (track.path, self.artist_var.get(), self.title_var.get(),
+                    cover, track.signature, track.digest)
         except (OSError, RuntimeError, ValueError) as error:
             self.messagebox.showerror("Could not start", str(error), parent=self.root)
             return
@@ -2718,7 +2866,13 @@ class SpotifyMP3App:
                     self._finish_close(data if kind == "preview_complete" else None)
                     return
                 if kind == "status":
-                    self.status_var.set(data)
+                    if not (self.operation == "preview" and self.cancel_event
+                            and self.cancel_event.is_set()):
+                        self.status_var.set(data)
+                elif kind == "preview_cancelled":
+                    self.operation = None
+                    self._set_busy(False)
+                    self.status_var.set("Loading cancelled. Load details to retry.")
                 elif kind == "select_complete":
                     self.operation = None
                     self._finish_selection(*data)
@@ -2742,6 +2896,7 @@ class SpotifyMP3App:
                         self.title_var.set(data["title"])
                         self.operation = None
                         self._set_busy(False)
+                        self._reset_edit_history()
                         self._load_player(data["audio"], "Draft · " + data["artist"] + " - " + data["title"],
                                           data["playback"])
                         self.status_var.set("Audio ready. Review and create MP3." if data["jpeg"]
