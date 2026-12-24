@@ -268,6 +268,7 @@ class PreparedCover:
     preview: bytes
     label: str
     expanded: bytes | None = None
+    source_digest: str | None = None
 
 
 def make_cover(art, jpg):
@@ -307,10 +308,19 @@ def render_cover_previews(source, stream="0:v:0"):
 def prepare_custom_cover(art, label):
     """Capture the exact JPEG to preview and embed, independent of its source."""
     with tempfile.TemporaryDirectory(prefix="spotify_cover_") as tmp:
-        jpg = Path(tmp) / "cover.jpg"
+        folder = Path(tmp)
+        if isinstance(art, bytes):
+            source_digest = hashlib.sha256(art).hexdigest()
+        else:
+            # Hash and convert the same bytes even if the selected file changes.
+            source = folder / ("source" + Path(art).suffix)
+            shutil.copyfile(art, source)
+            art = source
+            source_digest = file_digest(source).hex()
+        jpg = folder / "cover.jpg"
         make_cover(art, jpg)
         preview, expanded = render_cover_previews(jpg)
-        return PreparedCover(jpg.read_bytes(), preview, label, expanded)
+        return PreparedCover(jpg.read_bytes(), preview, label, expanded, source_digest)
 
 
 def grab_clipboard_cover():
@@ -2643,12 +2653,14 @@ class SpotifyMP3App:
         self._sync_save_button()
 
     def _replacement_cover(self):
-        if self.cover_mode.get() != self.CUSTOM or self.custom_cover is None:
+        cover = self.custom_cover
+        if self.cover_mode.get() != self.CUSTOM or cover is None:
             return None
         existing = self.selected_track.info.get("front_digest")
-        if hashlib.sha256(self.custom_cover.jpeg).hexdigest() == existing:
+        if existing and (existing == cover.source_digest
+                         or existing == hashlib.sha256(cover.jpeg).hexdigest()):
             return None
-        return self.custom_cover
+        return cover
 
     def _has_pending_edit(self):
         info = self.selected_track.info

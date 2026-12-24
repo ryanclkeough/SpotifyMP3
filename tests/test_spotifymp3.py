@@ -632,6 +632,9 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         app.store_output_folder(config, output)
         source = self.library / "source.wav"
         app.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=12", str(source))
+        thumbnail = self.library / "thumbnail.jpg"
+        app.ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240",
+                   "-frames:v", "1", str(thumbnail))
         gui = app.SpotifyMP3App(root, config)
         gui.messagebox = Mock()
         run_tool = app.run_tool
@@ -643,7 +646,7 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             retrievals.append(command)
             folder = kwargs["cwd"]
             shutil.copyfile(source, folder / "preview.wav")
-            shutil.copyfile(self.front, folder / "preview.jpg")
+            shutil.copyfile(thumbnail, folder / "preview.jpg")
             (folder / "preview.info.json").write_text(json.dumps({
                 "id": "abcdefghijk", "ext": "wav", "artist": "Artist", "track": "Synthetic"
             }), encoding="utf-8")
@@ -825,18 +828,24 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                     "-i", str(saved), "-map", f"0:{cover_stream}", "-c:v", "copy",
                     "-f", "image2pipe", "-",
                 ).stdout
-                gui.cover_mode.set(gui.CUSTOM)
-                gui.custom_cover = app.PreparedCover(jpeg, b"", "Identical cover")
-                gui._cover_changed()
+                identical = self.library / "identical.jpg"
+                identical.write_bytes(jpeg)
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(identical)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
+                identical_cover = gui.custom_cover
+                self.assertIsNotNone(identical_cover)
+                self.assertEqual(gui.cover_mode.get(), gui.CUSTOM)
                 self.assertTrue(gui.download_button.instate(["disabled"]))
-                gui.custom_cover = app.prepare_custom_cover(self.custom, "New cover")
-                gui._cover_changed()
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(self.custom)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
                 self.assertFalse(gui.download_button.instate(["disabled"]))
                 gui.undo_edit(event=object())
-                self.assertEqual(gui.custom_cover.jpeg, jpeg)
+                self.assertIs(gui.custom_cover, identical_cover)
                 self.assertTrue(gui.download_button.instate(["disabled"]))
                 gui.redo_edit(event=object())
-                self.assertEqual(gui.custom_cover.label, "New cover")
+                self.assertEqual(gui.custom_cover.label, self.custom.name)
                 gui.cover_mode.set(gui.KEEP)
                 gui._cover_changed()
                 self.assertTrue(gui.download_button.instate(["disabled"]))
@@ -856,10 +865,17 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 gui.undo_edit(event=object())
                 gui.title_var.set("Edited")
                 self.assertFalse(gui.redo_edits)
+                with patch.object(gui.dialog, "askopenfilename", return_value=str(identical)):
+                    gui.browse_cover_button.invoke()
+                    wait_for(lambda: not gui.busy)
+                self.assertTrue(gui.download_button.instate(["!disabled"]))
                 gui.start_edit()
                 self.assertIsNone(gui.player.process)
                 wait_for(lambda: not gui.busy and not gui.refreshing)
-                self.assertEqual(app.probe_track(saved)["title"], "Edited")
+                saved_info = app.probe_track(saved)
+                self.assertEqual(saved_info["title"], "Edited")
+                saved_cover = app.track_stream_hashes(saved, [saved_info["front_cover"]])[1]
+                self.assertEqual(saved_cover, app.file_digest(identical).hex())
                 self.assertIsNone(gui.player.path)
                 self.assertFalse(gui.song_form.grid_info())
                 gui.messagebox.showerror.assert_not_called()
