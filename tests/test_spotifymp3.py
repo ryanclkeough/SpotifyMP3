@@ -712,6 +712,13 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 wait_for(lambda: not gui.busy)
                 self.assertTrue(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.pack_info())
+                with (patch.object(gui, "_show_expanded_cover") as popup,
+                      patch.object(gui, "_start_worker") as worker):
+                    gui.expand_cover()
+                    popup.assert_called_once_with(gui.video_preview["expanded"])
+                    self.assertTrue(gui.video_preview["expanded"].startswith(b"\x89PNG"))
+                    worker.assert_not_called()
+                    self.assertFalse(gui.busy)
                 draft = gui.video_preview["audio"]
                 self.assertEqual(gui.player.path, draft)
                 self.assertIsNone(gui.player.process)
@@ -802,6 +809,12 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
                 wait_for(lambda: not gui.busy and gui.editing_path == saved)
                 self.assertIsNone(gui.player.process)
                 self.assertEqual(gui.player.path, saved)
+                with (patch.object(gui, "_show_expanded_cover") as popup,
+                      patch.object(gui, "_start_worker") as worker):
+                    gui.expand_cover()
+                    popup.assert_called_once_with(gui.selected_track.info["expanded"])
+                    worker.assert_not_called()
+                    self.assertFalse(gui.busy)
                 self.assertTrue(gui.song_form.grid_info())
                 self.assertTrue(gui.choose_library_button.pack_info())
                 gui.player_play.invoke()
@@ -884,14 +897,44 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         kind, cover = worker.messages.get_nowait()
         self.assertEqual(kind, "cover_complete")
         self.assertTrue(cover.preview.startswith(b"\x89PNG"))
-        thread = threading.Thread(target=app.SpotifyMP3App._expand_cover_worker,
-                                  args=(worker, cover.jpeg, "0:v:0", 520))
-        thread.start()
-        thread.join(timeout=20)
-        self.assertFalse(thread.is_alive())
-        kind, image = worker.messages.get_nowait()
-        self.assertEqual(kind, "cover_expanded")
-        self.assertTrue(image.startswith(b"\x89PNG"))
+        self.assertTrue(cover.expanded.startswith(b"\x89PNG"))
+
+    def test_expanded_cover_click_toggles_zoom_and_outside_click_closes(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk desktop unavailable: {error}")
+        try:
+            root.withdraw()
+            gui = SimpleNamespace(root=root, tk=tk, ttk=ttk, line="#888888", bg="#ffffff")
+            gui._url_icon = lambda kind, color: app.SpotifyMP3App._url_icon(gui, kind, color)
+            _, expanded = app.render_cover_previews(self.front)
+            app.SpotifyMP3App._show_expanded_cover(gui, expanded)
+            root.update()
+            popup = next(widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel))
+            canvas = next(widget for widget in popup.winfo_children() if isinstance(widget, tk.Canvas))
+            item, = canvas.find_all()
+            normal = canvas.itemcget(item, "image")
+            canvas.event_generate("<ButtonRelease-1>", x=10, y=10)
+            zoomed = canvas.itemcget(item, "image")
+            self.assertNotEqual(zoomed, normal)
+            self.assertEqual(canvas.coords(item), [-20.0, -20.0])
+            canvas.event_generate("<ButtonPress-1>", x=10, y=10)
+            canvas.event_generate("<B1-Motion>", x=35, y=27)
+            canvas.event_generate("<ButtonRelease-1>", x=35, y=27)
+            self.assertEqual(canvas.itemcget(item, "image"), zoomed)
+            self.assertEqual(canvas.coords(item), [0.0, -3.0])
+            canvas.event_generate("<ButtonRelease-1>", x=10, y=10)
+            self.assertEqual(canvas.itemcget(item, "image"), normal)
+            self.assertEqual(canvas.coords(item), [0.0, 0.0])
+            popup.event_generate("<ButtonPress-1>", x=-5, y=-5,
+                                 rootx=popup.winfo_rootx() - 5, rooty=popup.winfo_rooty() - 5)
+            self.assertFalse(popup.winfo_exists())
+        finally:
+            root.destroy()
 
     def test_library_worker_returns_bounded_batches_and_recovery_paths(self):
         for index in range(125):

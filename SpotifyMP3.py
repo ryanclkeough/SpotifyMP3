@@ -267,6 +267,7 @@ class PreparedCover:
     jpeg: bytes
     preview: bytes
     label: str
+    expanded: bytes | None = None
 
 
 def make_cover(art, jpg):
@@ -286,18 +287,30 @@ def make_cover(art, jpg):
     )
 
 
+def render_cover_previews(source, stream="0:v:0"):
+    """Decode the artwork once and return thumbnail and popup PNGs."""
+    with tempfile.TemporaryDirectory(prefix="spotify_preview_") as tmp:
+        expanded = Path(tmp) / "expanded.png"
+        thumbnail = ffmpeg(
+            "-i", str(source), "-filter_complex",
+            f"[{stream}]split[small][large];"
+            "[small]scale=72:54:force_original_aspect_ratio=decrease[thumbnail];"
+            "[large]scale=1560:1560:force_original_aspect_ratio=decrease[popup]",
+            "-map", "[popup]", "-frames:v", "1", "-c:v", "png", "-f", "image2", "-update", "1",
+            str(expanded),
+            "-map", "[thumbnail]", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+            timeout=15,
+        ).stdout
+        return thumbnail, expanded.read_bytes()
+
+
 def prepare_custom_cover(art, label):
     """Capture the exact JPEG to preview and embed, independent of its source."""
     with tempfile.TemporaryDirectory(prefix="spotify_cover_") as tmp:
         jpg = Path(tmp) / "cover.jpg"
         make_cover(art, jpg)
-        preview = run_tool(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-             "-i", str(jpg), "-map", "0:v:0", "-frames:v", "1",
-             "-vf", "scale=72:54:force_original_aspect_ratio=decrease",
-             "-f", "image2pipe", "-c:v", "png", "-"], timeout=15,
-        ).stdout
-        return PreparedCover(jpg.read_bytes(), preview, label)
+        preview, expanded = render_cover_previews(jpg)
+        return PreparedCover(jpg.read_bytes(), preview, label, expanded)
 
 
 def grab_clipboard_cover():
@@ -403,7 +416,7 @@ def load_video_details(link, status=lambda message: None, *, retain_temp=None):
         if not audio.is_file() or not audio.stat().st_size:
             raise ValueError("The source audio was not downloaded. Try loading again.")
         artist, title = track_metadata(info)
-        jpeg = png = None
+        jpeg = png = expanded = None
         art = find_thumbnail(folder, "preview")
         if art is not None:
             status("Preparing cover preview…")
@@ -411,19 +424,13 @@ def load_video_details(link, status=lambda message: None, *, retain_temp=None):
             try:
                 make_cover(art, jpg)
                 jpeg = jpg.read_bytes()
-                png = run_tool(
-                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-                     "-i", str(jpg), "-map", "0:v:0", "-frames:v", "1",
-                     "-vf", "scale=72:54:force_original_aspect_ratio=decrease",
-                     "-f", "image2pipe", "-c:v", "png", "-"],
-                    timeout=15,
-                ).stdout
+                png, expanded = render_cover_previews(jpg)
             except (OSError, ValueError, sp.SubprocessError):
-                jpeg = png = None
+                jpeg = png = expanded = None
         # The lifetime of the temp directory follows the editing draft.
         check_cancelled()
         return {"key": key, "artist": artist, "title": title, "audio": audio,
-                "temp": temp, "jpeg": jpeg, "png": png}
+                "temp": temp, "jpeg": jpeg, "png": png, "expanded": expanded}
     except BaseException:
         try:
             temp.cleanup()
@@ -2239,44 +2246,24 @@ class SpotifyMP3App:
     def expand_cover(self, _event=None):
         if self.busy or self.preview_image is None:
             return
-        try:
-            mode = self.cover_mode.get()
-            stream = "0:v:0"
-            if mode == self.THUMBNAIL:
-                source = self.video_preview["jpeg"]
-            elif mode == self.KEEP:
-                source = self.editing_path
-                stream = f"0:{self.selected_track.info['preview_cover']}"
-            else:
-                source = self._custom_cover_source().jpeg
-            limit = min(520, self.root.winfo_screenwidth() - 80,
-                        self.root.winfo_screenheight() - 120)
-        except (ValueError, self.tk.TclError) as error:
-            self.messagebox.showerror("Could not open cover", describe_error(error), parent=self.root)
-            return
-        self.operation = "expand_cover"
-        self.status_var.set("Loading cover preview…")
-        self._set_busy(True)
-        self._start_worker(self._expand_cover_worker, source, stream, limit)
-
-    def _expand_cover_worker(self, source, stream, limit):
-        try:
-            from_memory = isinstance(source, bytes)
-            output = run_tool(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-                 "-i", "pipe:0" if from_memory else str(source),
-                 "-map", stream, "-frames:v", "1",
-                 "-vf", f"scale={limit}:{limit}:force_original_aspect_ratio=decrease",
-                 "-f", "image2pipe", "-c:v", "png", "-"],
-                timeout=12, **({"input": source} if from_memory else {}),
-            ).stdout
-            self.messages.put(("cover_expanded", output))
-        except Exception as error:
-            self.messages.put(("error", describe_error(error)))
+        mode = self.cover_mode.get()
+        if mode == self.THUMBNAIL:
+            expanded = self.video_preview.get("expanded")
+        elif mode == self.KEEP:
+            expanded = self.selected_track.info.get("expanded")
+        else:
+            expanded = self.custom_cover.expanded
+        if expanded:
+            self._show_expanded_cover(expanded)
 
     def _show_expanded_cover(self, output):
         try:
             image = self.tk.PhotoImage(data=base64.b64encode(output))
+            limit = max(1, min(520, self.root.winfo_screenwidth() - 80,
+                               self.root.winfo_screenheight() - 120))
+            factor = math.ceil(max(image.width(), image.height()) / (3 * limit))
+            normal = image.subsample(3 * factor)
+            zoomed = image.subsample(factor) if factor > 1 else image
         except self.tk.TclError as error:
             self.messagebox.showerror("Could not open cover", describe_error(error), parent=self.root)
             return
@@ -2287,18 +2274,74 @@ class SpotifyMP3App:
         window.overrideredirect(True)
         window.attributes("-topmost", True)
         window.configure(background=self.line)
-        label = self.tk.Label(window, image=image, background=self.bg, cursor="hand2",
-                              borderwidth=0, highlightthickness=0)
-        label.image = image
-        label.pack(padx=1, pady=1)
+        canvas = self.tk.Canvas(window, width=normal.width(), height=normal.height(),
+                                background=self.bg, cursor="hand2",
+                                borderwidth=0, highlightthickness=0)
+        canvas.pack(padx=1, pady=1)
+        cover_item = canvas.create_image(0, 0, image=normal, anchor="nw")
+        is_zoomed = False
+        drag_start = None
+        moved = False
         close_button = self.ttk.Button(window, text="Close preview",
                                        style="CoverClose.TButton", cursor="hand2",
                                        command=window.destroy)
         close_button.icon = self._url_icon("clear", "#ffffff")
         close_button.configure(image=close_button.icon)
         close_button.place(relx=1, x=-7, y=7, anchor="ne")
-        window.bind("<ButtonRelease-1>", lambda _: window.destroy())
-        window.bind("<Escape>", lambda _: window.destroy())
+
+        def position_zoom(x, y):
+            canvas.coords(cover_item, max(normal.width() - zoomed.width(), min(0, x)),
+                          max(normal.height() - zoomed.height(), min(0, y)))
+
+        def begin_pan(event):
+            nonlocal drag_start, moved
+            moved = False
+            if is_zoomed:
+                left, top = canvas.coords(cover_item)
+                drag_start = event.x_root, event.y_root, left, top
+
+        def pan(event):
+            nonlocal moved
+            if drag_start is None:
+                return
+            start_x, start_y, left, top = drag_start
+            dx, dy = event.x_root - start_x, event.y_root - start_y
+            if moved or max(abs(dx), abs(dy)) >= 4:
+                moved = True
+                position_zoom(left + dx, top + dy)
+
+        def dismiss_outside(event):
+            x = event.x_root - window.winfo_rootx()
+            y = event.y_root - window.winfo_rooty()
+            if not (0 <= x < window.winfo_width() and 0 <= y < window.winfo_height()):
+                window.destroy()
+
+        def click_cover(event):
+            nonlocal is_zoomed, drag_start, moved
+            dragged = moved
+            drag_start = None
+            moved = False
+            if not dragged and event.widget is canvas:
+                is_zoomed = not is_zoomed
+                canvas.itemconfigure(cover_item, image=zoomed if is_zoomed else normal)
+                if is_zoomed:
+                    position_zoom(event.x * (1 - zoomed.width() / normal.width()),
+                                  event.y * (1 - zoomed.height() / normal.height()))
+                else:
+                    canvas.coords(cover_item, 0, 0)
+                canvas.configure(cursor="fleur" if is_zoomed else "hand2")
+
+        def dismiss_if_unfocused():
+            if window.winfo_exists():
+                focused = window.focus_displayof()
+                if focused is None or focused.winfo_toplevel() is not window:
+                    window.destroy()
+
+        canvas.bind("<ButtonPress-1>", begin_pan)
+        canvas.bind("<B1-Motion>", pan)
+        window.bind("<ButtonPress-1>", dismiss_outside)
+        window.bind("<ButtonRelease-1>", click_cover)
+        window.bind("<FocusOut>", lambda _: window.after_idle(dismiss_if_unfocused))
         window.update_idletasks()
         x = max(0, min(self.root.winfo_screenwidth() - window.winfo_reqwidth(),
                        self.root.winfo_rootx() + (self.root.winfo_width() - window.winfo_reqwidth()) // 2))
@@ -2496,11 +2539,8 @@ class SpotifyMP3App:
             info = probe_track(path)
             if info["preview_cover"] is not None and shutil.which("ffmpeg"):
                 try:
-                    info["preview"] = ffmpeg(
-                        "-i", str(path), "-map", f"0:{info['preview_cover']}", "-frames:v", "1",
-                        "-vf", "scale=72:54:force_original_aspect_ratio=decrease",
-                        "-f", "image2pipe", "-c:v", "png", "-", timeout=12,
-                    ).stdout
+                    info["preview"], info["expanded"] = render_cover_previews(
+                        path, f"0:{info['preview_cover']}")
                 except (OSError, ValueError, sp.SubprocessError):
                     pass
             if info["front_cover"] is not None:
@@ -2517,7 +2557,7 @@ class SpotifyMP3App:
     def _finish_selection(self, path, signature, digest, info):
         self._discard_prepared()
         self.selected_track = SelectedTrack(path, signature, digest, info)
-        self.tag_cache[path] = (signature, info)
+        self.tag_cache[path] = (signature, {key: info[key] for key in ("artist", "title")})
         key_match = re.search(r" \[([A-Za-z0-9_-]{11})\]$", path.stem)
         self.url_var.set("https://www.youtube.com/watch?v=" + key_match.group(1) if key_match else "")
         self.artist_var.set(info["artist"])
@@ -2883,11 +2923,6 @@ class SpotifyMP3App:
                     self.operation = None
                     self._set_busy(False)
                     self.status_var.set("Custom image ready.")
-                elif kind == "cover_expanded":
-                    self.operation = None
-                    self._set_busy(False)
-                    self.status_var.set("Cover preview ready.")
-                    self._show_expanded_cover(data)
                 elif kind == "preview_complete":
                     if self.editing_path is None and self._current_video_key() == data["key"]:
                         self._discard_prepared()
@@ -2947,7 +2982,7 @@ class SpotifyMP3App:
                         self.clear_workspace(focus=False)
                     action = {"preview": "Load details", "edit": "Save",
                               "download": "Create MP3", "select": "Read track",
-                              "cover": "Prepare cover", "expand_cover": "Open cover"}.get(operation, "Processing")
+                              "cover": "Prepare cover"}.get(operation, "Processing")
                     self.status_var.set(action + " failed. You can retry.")
                     self.messagebox.showerror(action + " failed", data, parent=self.root)
         except queue.Empty:

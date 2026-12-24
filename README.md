@@ -90,6 +90,10 @@ Use **Ctrl+Z** to undo and **Ctrl+Y** to redo artist, title, and cover changes
 in the current editor, including while preparing a new track. The history ends
 when you save or leave that track.
 
+Click the cover thumbnail to open a larger preview. Click a spot on the image
+to zoom in 3× around it, then drag to pan. Click again to zoom out. Use the X or
+click outside the preview to close it.
+
 Selecting a song also loads it into the player. Use Play and Pause to listen
 or resume from your current position, the curved rewind and fast-forward icons
 to jump 10 seconds, or the slider to seek. Resuming or seeking may briefly
