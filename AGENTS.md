@@ -52,3 +52,5 @@ Ask before architectural changes or dependencies with significant trade-offs.
   or release without explicit authorization.
 - Never push directly to `main`. Push changes to a separate branch and use
   pull requests for integration.
+- Name branches for the kind of change, such as `feature/local-tracks-workflow`,
+  `fix/cover-preview`, or `docs/windows-setup`. Do not use the `codex/` prefix.
