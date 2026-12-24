@@ -541,10 +541,12 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             }), encoding="utf-8")
 
         with patch.object(app, "run_tool", side_effect=fake_download):
-            draft = app.load_video_details("https://youtu.be/abcdefghijk")
+            with patch.object(app, "render_cover_preview_pair", side_effect=OSError("Popup unavailable")):
+                draft = app.load_video_details("https://youtu.be/abcdefghijk")
             self.addCleanup(app.release_prepared, draft)
             self.assertEqual(list(self.library.iterdir()), [])
             self.assertTrue(draft["png"])
+            self.assertIsNone(draft["expanded"])
             with self.assertRaises((OSError, subprocess.SubprocessError)):
                 app.save_prepared(draft, self.library, custom_cover=self.library / "missing.jpg")
             self.assertTrue(draft["audio"].exists())
@@ -915,7 +917,19 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
         self.assertTrue(cover.preview.startswith(b"\x89PNG"))
         self.assertTrue(cover.expanded.startswith(b"\x89PNG"))
 
-    def test_expanded_cover_click_toggles_zoom_and_outside_click_closes(self):
+    def test_cover_preview_failure_keeps_usable_artwork(self):
+        with patch.object(app, "render_cover_preview_pair", side_effect=OSError("Popup unavailable")):
+            cover = app.prepare_custom_cover(self.front, self.front.name)
+        self.assertTrue(cover.preview.startswith(b"\x89PNG"))
+        self.assertIsNone(cover.expanded)
+
+        with patch.object(app, "render_cover_previews", side_effect=OSError("Previews unavailable")):
+            cover = app.prepare_custom_cover(self.front, self.front.name)
+        self.assertTrue(cover.jpeg.startswith(b"\xff\xd8"))
+        self.assertFalse(cover.preview)
+        self.assertIsNone(cover.expanded)
+
+    def test_expanded_cover_zoom_and_dismissal(self):
         import tkinter as tk
         from tkinter import ttk
 
@@ -949,6 +963,14 @@ app.replace_protected_file(staged, path, app.file_signature(path), app.file_dige
             popup.event_generate("<ButtonPress-1>", x=-5, y=-5,
                                  rootx=popup.winfo_rootx() - 5, rooty=popup.winfo_rooty() - 5)
             self.assertFalse(popup.winfo_exists())
+
+            app.SpotifyMP3App._show_expanded_cover(gui, expanded)
+            root.update()
+            popup = next(widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel))
+            self.assertIs(popup.focus_displayof(), popup)
+            popup.event_generate("<Escape>")
+            self.assertFalse(popup.winfo_exists())
+            self.assertIsNone(root.grab_current())
         finally:
             root.destroy()
 

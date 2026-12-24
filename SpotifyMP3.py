@@ -290,6 +290,18 @@ def make_cover(art, jpg):
 
 def render_cover_previews(source, stream="0:v:0"):
     """Decode the artwork once and return thumbnail and popup PNGs."""
+    try:
+        return render_cover_preview_pair(source, stream)
+    except (OSError, ValueError, sp.SubprocessError):
+        thumbnail = ffmpeg(
+            "-i", str(source), "-map", stream, "-frames:v", "1",
+            "-vf", "scale=72:54:force_original_aspect_ratio=decrease",
+            "-c:v", "png", "-f", "image2pipe", "-", timeout=15,
+        ).stdout
+        return thumbnail, None
+
+
+def render_cover_preview_pair(source, stream):
     with tempfile.TemporaryDirectory(prefix="spotify_preview_") as tmp:
         expanded = Path(tmp) / "expanded.png"
         thumbnail = ffmpeg(
@@ -319,7 +331,10 @@ def prepare_custom_cover(art, label):
             source_digest = file_digest(source).hex()
         jpg = folder / "cover.jpg"
         make_cover(art, jpg)
-        preview, expanded = render_cover_previews(jpg)
+        try:
+            preview, expanded = render_cover_previews(jpg)
+        except (OSError, ValueError, sp.SubprocessError):
+            preview, expanded = b"", None
         return PreparedCover(jpg.read_bytes(), preview, label, expanded, source_digest)
 
 
@@ -436,7 +451,7 @@ def load_video_details(link, status=lambda message: None, *, retain_temp=None):
                 jpeg = jpg.read_bytes()
                 png, expanded = render_cover_previews(jpg)
             except (OSError, ValueError, sp.SubprocessError):
-                jpeg = png = expanded = None
+                pass
         # The lifetime of the temp directory follows the editing draft.
         check_cancelled()
         return {"key": key, "artist": artist, "title": title, "audio": audio,
@@ -2215,8 +2230,10 @@ class SpotifyMP3App:
         self.preview.grid()
         if self.cover_mode.get() == self.THUMBNAIL:
             details = self.video_preview or {}
-            self.cover_name.set("YouTube thumbnail" if details.get("png")
+            self.cover_name.set("YouTube thumbnail" if details.get("jpeg")
                                 else "Thumbnail unavailable. Choose a custom picture.")
+            if details.get("jpeg") and not details.get("png"):
+                self.cover_name.set("Thumbnail loaded; preview unavailable.")
             if details.get("png"):
                 try:
                     self.preview_image = self.tk.PhotoImage(data=base64.b64encode(details["png"]))
@@ -2230,6 +2247,10 @@ class SpotifyMP3App:
             cover = self.custom_cover
             self.cover_name.set(cover.label if cover else "Choose or paste an image (Ctrl+P).")
             if cover is None:
+                return
+            if not cover.preview:
+                self.cover_name.set("Custom image ready; preview unavailable.")
+                self.preview.configure(text="No preview")
                 return
             try:
                 self.preview_image = self.tk.PhotoImage(
@@ -2351,6 +2372,7 @@ class SpotifyMP3App:
         canvas.bind("<B1-Motion>", pan)
         window.bind("<ButtonPress-1>", dismiss_outside)
         window.bind("<ButtonRelease-1>", click_cover)
+        window.bind("<Escape>", lambda _: window.destroy())
         window.bind("<FocusOut>", lambda _: window.after_idle(dismiss_if_unfocused))
         window.update_idletasks()
         x = max(0, min(self.root.winfo_screenwidth() - window.winfo_reqwidth(),
