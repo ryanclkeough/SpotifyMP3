@@ -1740,7 +1740,7 @@ class SpotifyMP3App:
                                        style="Subtle.TLabel")
         self.metadata_hint.grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        form = ttk.Frame(panel)
+        form = self.song_form = ttk.Frame(panel)
         form.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         form.columnconfigure(2, weight=1)
 
@@ -1793,32 +1793,37 @@ class SpotifyMP3App:
 
         player_row = self.player_row = ttk.Frame(form)
         player_row.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=(0, 8))
-        player_row.columnconfigure(3, weight=1)
-        self.player_label = ttk.Label(player_row, text="Select or create a track to listen",
-                                      style="Subtle.TLabel", width=27)
-        self.player_label.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 2))
-        self._tooltip(self.player_label, lambda: self.player.error or self.player.label or
-                      "Select or create a track to listen")
-        self.player_back = self._icon_button(player_row, "backward", "Rewind 10 seconds",
+        player_row.columnconfigure(1, weight=1)
+        transport = ttk.Frame(player_row)
+        transport.grid(row=0, column=0, columnspan=3)
+        self.player_back = self._icon_button(transport, "backward", "Rewind 10 seconds",
                                             lambda: self._jump_playback(-10))
-        self.player_play = self._icon_button(player_row, "play", "Play", self._toggle_playback)
+        self.player_play = self._icon_button(transport, "play", "Play", self._toggle_playback)
         self.pause_icons = (self._playback_icon("pause", self.ink),
                             self._playback_icon("pause", "#a7ada8"))
-        self.player_forward = self._icon_button(player_row, "forward", "Fast-forward 10 seconds",
+        self.player_forward = self._icon_button(transport, "forward", "Fast-forward 10 seconds",
                                                lambda: self._jump_playback(10))
         self.player_buttons = (self.player_back, self.player_play, self.player_forward)
         for column, button in enumerate(self.player_buttons):
             button.configure(style="PlayerIcon.TButton")
-            button.grid(row=1, column=column, padx=(0, 2))
-        self.player_time = ttk.Label(player_row, text="0:00 / 0:00", style="Subtle.TLabel", anchor="e")
-        self.player_time.grid(row=1, column=3, sticky="e", padx=(4, 0))
+            button.grid(row=0, column=column, padx=1)
+        self.player_elapsed = ttk.Label(player_row, text="0:00", style="Subtle.TLabel", anchor="w")
+        self.player_elapsed.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.player_total = ttk.Label(player_row, text="0:00", style="Subtle.TLabel", anchor="e")
+        self.player_total.grid(row=1, column=2, sticky="ew", padx=(4, 0))
+        player_row.columnconfigure(0, uniform="playback_time")
+        player_row.columnconfigure(2, uniform="playback_time")
         self.player_position = self.tk.DoubleVar(value=0)
         self.player_scale = ttk.Scale(player_row, from_=0, to=1, variable=self.player_position,
                                       orient="horizontal", takefocus=True, command=self._scale_changed)
-        self.player_scale.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(2, 0))
+        self.player_scale.grid(row=1, column=1, sticky="ew")
         self.player_scale.bind("<Button-1>", self._begin_seek)
         self.player_scale.bind("<B1-Motion>", self._drag_seek)
         self.player_scale.bind("<ButtonRelease-1>", self._end_seek)
+        self.player_error = ttk.Label(player_row, style="Subtle.TLabel", wraplength=200)
+        self.player_error.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(2, 0))
+        self.player_error.grid_remove()
+        self._tooltip(self.player_error, lambda: self.player.error)
         self._sync_player()
 
         ttk.Label(form, text="Save to", style="Field.TLabel").grid(
@@ -1874,6 +1879,9 @@ class SpotifyMP3App:
         self.open_button.pack(side="right")
         self.refresh_button = self._icon_button(list_header, "refresh", "Refresh tracks", self.refresh_tracks)
         self.refresh_button.pack(side="right", padx=(0, 6))
+        self.choose_library_button = ttk.Button(list_header, text="Choose folder",
+                                                command=self.browse_folder)
+        self.choose_library_button.pack(side="right", padx=(0, 6))
 
         listing = ttk.Frame(panel)
         listing.grid(row=9, column=0, sticky="nsew")
@@ -1908,7 +1916,7 @@ class SpotifyMP3App:
             self.cover_choice,
             self.browse_cover_button, self.paste_cover_button, self.browse_folder_button,
             self.reset_folder_button, self.download_button, self.clear_button,
-            self.refresh_button, self.open_button,
+            self.refresh_button, self.open_button, self.choose_library_button,
         ]
 
     def _sync_player(self):
@@ -1920,19 +1928,21 @@ class SpotifyMP3App:
         icons = self.pause_icons if playing else self.player_play.icons
         self.player_play.configure(text="Pause" if playing else "Play",
                                    image=(icons[0], "disabled", icons[1]))
-        label = player.label or "Select or create a track to listen"
-        if player.error:
-            label = player.error
-        if len(label) > 110:
-            label = label[:107] + "…"
-        self.player_label.configure(text=label)
+        error_text = player.error if len(player.error) <= 100 else player.error[:99] + "…"
+        if self.player_error.cget("text") != error_text:
+            self.player_error.configure(text=error_text)
+            if error_text:
+                self.player_error.grid()
+            else:
+                self.player_error.grid_remove()
+            self.root.after(15, self._fit_minimum)
         limit = max(1e-6, player.duration)
         if float(self.player_scale.cget("to")) != limit:
             self.player_scale.configure(to=limit)
         if not self.player_dragging:
             self.player_position.set(player.position)
-        self.player_time.configure(text=f"{playback_time(self.player_position.get())} / "
-                                        f"{playback_time(player.duration)}")
+        self.player_elapsed.configure(text=playback_time(self.player_position.get()))
+        self.player_total.configure(text=playback_time(player.duration))
 
     def _poll_player(self):
         if self.closing:
@@ -2480,23 +2490,21 @@ class SpotifyMP3App:
         # never resizes the window or shifts the surrounding layout.
         self.paste_link_button.configure(state="disabled" if editing or self.busy else "normal")
         self.clear_button.configure(state="normal" if not self.busy and
-                                    (editing or self.url_var.get().strip() or self.player.path) else "disabled")
+                                    (editing or self.url_var.get().strip()) else "disabled")
         self.load_button.grid()
 
         # Hide the entire song-specific form until a preview is ready or
-        # an existing MP3 is selected. The folder and track list stay visible.
+        # an existing MP3 is selected. Keep folder selection accessible from
+        # the track list when the full Save to section is hidden.
         if show_details:
             self.metadata_panel.grid()
-            self.cover_label.grid()
-            self.cover_row.grid()
-            self.player_row.grid_configure(column=2, columnspan=1, padx=(12, 0))
+            self.song_form.grid()
+            self.choose_library_button.pack_forget()
             self.download_button.grid()
         else:
             self.metadata_panel.grid_remove()
-            self.cover_label.grid_remove()
-            self.cover_row.grid_remove()
-            self.art_detail.grid_remove()
-            self.player_row.grid_configure(column=0, columnspan=3, padx=0)
+            self.song_form.grid_remove()
+            self.choose_library_button.pack(side="right", padx=(0, 6))
             self.download_button.grid_remove()
         # Reserve the same action-row space in both new and existing track forms.
         self.actions.rowconfigure(0, minsize=self.edit_warning.winfo_reqheight() if show_details else 0)
@@ -2691,8 +2699,7 @@ class SpotifyMP3App:
                 details, dest, cover, status=lambda msg: self.messages.put(("status", msg)),
                 artist_override=artist, title_override=title,
             )
-            self.messages.put(("complete", (mp3, "Saved MP3 · " + artist + " - " + title,
-                                            inspect_playback(mp3))))
+            self.messages.put(("complete", mp3))
         except Exception as error:
             self.messages.put(("error", describe_error(error)))
 
@@ -2745,17 +2752,11 @@ class SpotifyMP3App:
                         self._set_busy(False)
                         self.status_var.set("Link changed. Load the new details.")
                 elif kind in ("complete", "edit_complete", "edit_unchanged"):
-                    playback = data if kind == "complete" else None
-                    if playback is not None:
-                        data = playback[0]
                     self.tag_cache.pop(data, None)
                     self.operation = None
                     self._set_busy(False)
                     self.clear_workspace()
                     self.refresh_tracks()
-                    if playback is not None:
-                        self._load_player(*playback)
-                        self._sync_mode()
                     self.status_var.set({"complete": "MP3 saved.", "edit_complete": "Track updated.",
                                          "edit_unchanged": "No changes to save."}[kind])
                 elif kind == "folder_batch":

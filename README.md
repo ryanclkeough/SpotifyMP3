@@ -55,8 +55,8 @@ Run `python SpotifyMP3.py --version` to check which version you have.
 
 ## Create a track
 
-1. Pick a folder for your music. The default is `Music\Spotify Local` under
-   your home folder.
+1. Pick a folder for your music using **Choose folder** above the downloaded
+   music list. The default is `Music\Spotify Local` under your home folder.
 2. Paste a link to a YouTube video and press Enter or **Load details** to get
    the audio, song details and thumbnail. Individual video links from playlists
    work too, but playlist-only links are unsupported.
@@ -64,10 +64,11 @@ Run `python SpotifyMP3.py --version` to check which version you have.
    detected value. Keep the thumbnail, browse for a picture or press **Ctrl+P**
    to paste one. If there's no thumbnail, choose your own cover.
    Press the Play icon beside the cover to preview the downloaded audio.
+   The **Save to** section appears here, with options to choose or reset the folder.
 4. Click **Create MP3**. The app checks the tags and cover before saving and
    refuses to overwrite an existing file. If conversion fails, you can retry
-   using the already downloaded audio. Once the MP3 is saved, it loads into
-   the player for you to check.
+   using the already downloaded audio. Once the MP3 is saved, select it in
+   the downloaded music list to listen again.
 5. In Spotify Desktop, enable Local Files and add your music folder as a source.
 
 If you need to cancel a download or save, close the window and confirm the
@@ -86,6 +87,8 @@ Selecting a song also loads it into the player. Use Play and Pause to listen
 or resume from your current position, the curved rewind and fast-forward icons
 to jump 10 seconds, or the slider to seek. Resuming or seeking may briefly
 interrupt the audio. Playback releases the file when a save begins.
+The player appears beside the cover only while a song is ready to create or
+selected for editing. Elapsed and total time appear on either side of the slider.
 
 The file keeps its original name, and the audio is saved without re-encoding.
 Changing the cover replaces the front cover and keeps any other embedded
