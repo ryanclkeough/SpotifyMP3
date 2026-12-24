@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (in development)
+
+- Add GitHub Actions for automated Windows regression tests, syntax checks, Ruff linting, code coverage and Pylint maintainability reports.
+- Configure CodeQL security scans and weekly Dependabot dependency updates.
+
 ## 0.2.0 (in development)
 
 - Preview downloaded audio before creating an MP3.
