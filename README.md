@@ -36,6 +36,10 @@ Get-Command yt-dlp, ffmpeg, ffprobe, deno
 ffmpeg -hide_banner -encoders | Select-String libmp3lame
 ```
 
+The integrated player uses FFplay, included in full FFmpeg builds. Run
+`Get-Command ffplay` to check whether it is available. You can still create and
+edit MP3s without it.
+
 If you'd like to paste cover art from your clipboard, install Pillow. This is
 optional for anyone using YouTube thumbnails or saved image files.
 
@@ -47,19 +51,24 @@ Run `python SpotifyMP3.py` to open the app. To create MP3s from the command line
 run `python SpotifyMP3.py --cli` and follow the prompts. Enter a blank link to
 exit. Editing existing tracks is available in the desktop app.
 
+Run `python SpotifyMP3.py --version` to check which version you have.
+
 ## Create a track
 
-1. Pick a folder for your music. The default is `Music\Spotify Local` under
-   your home folder.
+1. Pick a folder for your music using **Choose folder** above the downloaded
+   music list. The default is `Music\Spotify Local` under your home folder.
 2. Paste a link to a YouTube video and press Enter or **Load details** to get
    the audio, song details and thumbnail. Individual video links from playlists
    work too, but playlist-only links are unsupported.
 3. Check the artist and title. You can leave either field blank to use the
    detected value. Keep the thumbnail, browse for a picture or press **Ctrl+P**
    to paste one. If there's no thumbnail, choose your own cover.
+   Press the Play icon beside the cover to preview the downloaded audio.
+   The **Save to** section appears here, with options to choose or reset the folder.
 4. Click **Create MP3**. The app checks the tags and cover before saving and
    refuses to overwrite an existing file. If conversion fails, you can retry
-   using the already downloaded audio.
+   using the already downloaded audio. Once the MP3 is saved, select it in
+   the downloaded music list to listen again.
 5. In Spotify Desktop, enable Local Files and add your music folder as a source.
 
 If you need to cancel a download or save, close the window and confirm the
@@ -73,6 +82,13 @@ including those created with other apps. Select a song, update its details or
 cover art and click **Save changes**. Leave either text field blank to keep its
 current tag. Click **X** or press Esc while the track
 list has focus to discard your edits.
+
+Selecting a song also loads it into the player. Use Play and Pause to listen
+or resume from your current position, the curved rewind and fast-forward icons
+to jump 10 seconds, or the slider to seek. Resuming or seeking may briefly
+interrupt the audio. Playback releases the file when a save begins.
+The player appears beside the cover only while a song is ready to create or
+selected for editing. Elapsed and total time appear on either side of the slider.
 
 The file keeps its original name, and the audio is saved without re-encoding.
 Changing the cover replaces the front cover and keeps any other embedded
@@ -140,7 +156,8 @@ python -m unittest discover -s tests -v
 ```
 
 The tests use synthetic media and temporary folders, and simulate YouTube downloads.
-The Windows suite covers file replacement and recovery. Live YouTube downloads,
+The Windows suite covers file replacement and recovery. Playback tests use
+FFplay when installed, with a simulated audio device. Live YouTube downloads,
 clipboard capture, Spotify indexing and manual desktop layout remain unverified.
 
 See [CHANGELOG.md](CHANGELOG.md) for the development version history.

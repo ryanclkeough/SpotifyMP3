@@ -1,8 +1,8 @@
-# Private handoff and ZIP files
-/SpotifyMP3-Project-Handoff.md
-/REVIEW.md
-/TODO.md
-/DEFINITION_OF_DONE.md
+# Local Markdown notes and ZIP files
+*.md
+!/AGENTS.md
+!/README.md
+!/CHANGELOG.md
 *.zip
 
 # Settings, credentials and logs

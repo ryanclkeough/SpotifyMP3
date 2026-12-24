@@ -24,6 +24,11 @@ Ask before architectural changes or dependencies with significant trade-offs.
 - Keep Tk updates on the main thread and use the queue for worker results.
   Preserve the compact layout, usable track list, permanent paste and clear
   controls, shortcuts, busy states and dropdown selection after cancellation.
+- Show playback only alongside an active prepared draft or selected track.
+  Center transport controls above the slider, flank it with the elapsed and
+  total time, and hide the player when the workspace resets after a save.
+- Show the Save to section only alongside an active draft or selected track.
+  Keep folder selection available from the downloaded music list when idle.
 
 ## Verification and release hygiene
 

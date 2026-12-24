@@ -3,3 +3,4 @@ Pillow>=9.1.0
 
 # Tkinter is included with Python when Tcl/Tk support is installed.
 # Install yt-dlp, FFmpeg, FFprobe and Deno separately. See README.md.
+# FFplay is optional and enables the integrated player.
