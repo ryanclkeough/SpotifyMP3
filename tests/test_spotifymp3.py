@@ -24,7 +24,8 @@ class MediaTests(unittest.TestCase):
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory(prefix="spotify_tests_")
         cls.addClassCleanup(temporary.cleanup)
-        cls.root = Path(temporary.name)
+        # Windows TEMP can use an 8.3 alias, while the app resolves library paths.
+        cls.root = Path(temporary.name).resolve()
         cls.audio = cls.root / "source.wav"
         app.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=0.5", str(cls.audio))
         cls.front = cls.root / "front.jpg"

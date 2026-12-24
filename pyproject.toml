@@ -1,0 +1,19 @@
+[tool.ruff]
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E4", "E9", "F"]
+
+[tool.pylint.main]
+persistent = false
+
+[tool.pylint.messages_control]
+disable = "all"
+enable = ["design", "similarities"]
+
+[tool.coverage.run]
+source = ["SpotifyMP3"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

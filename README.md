@@ -160,6 +160,32 @@ The Windows suite covers file replacement and recovery. Playback tests use
 FFplay when installed, with a simulated audio device. Live YouTube downloads,
 clipboard capture, Spotify indexing and manual desktop layout remain unverified.
 
+## Continuous integration
+
+GitHub Actions runs on pull requests into `main`, pushes to `main`, and manual
+requests from the Actions tab.
+
+- Use **Windows tests** and **Python lint** as the required checks for merging
+  into `main`. Both appear in the pull request's checks summary.
+- Open **Windows tests → Report coverage** in the Actions run to see branch and
+  statement coverage. Coverage has no minimum, and **Code smells (advisory)**
+  reports Pylint findings for review.
+- CodeQL runs on the same events and weekly when the repository is public.
+  Check **Actions → CodeQL** for scan status and **Security → Code scanning**
+  for findings. Dependabot checks Python and GitHub Actions dependencies weekly.
+
+To run the CI checks locally, install the development dependencies in a virtual
+environment and ensure FFmpeg, FFprobe and FFplay are on PATH.
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m py_compile SpotifyMP3.py
+python -m ruff check SpotifyMP3.py tests
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report
+python -m pylint --exit-zero --score=n SpotifyMP3.py
+```
+
 See [CHANGELOG.md](CHANGELOG.md) for the development version history.
 
 ## License

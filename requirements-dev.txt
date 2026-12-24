@@ -1,0 +1,4 @@
+-r requirements.txt
+coverage==7.18.0
+pylint==4.2.1
+ruff==0.17.8
