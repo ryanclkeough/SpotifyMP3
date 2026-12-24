@@ -1,0 +1,72 @@
+# Private handoff and ZIP files
+/SpotifyMP3-Project-Handoff.md
+/REVIEW.md
+/TODO.md
+/DEFINITION_OF_DONE.md
+*.zip
+
+# Settings, credentials and logs
+settings.json
+.env
+.env.*
+!.env.example
+*cookies*.txt
+*cookies*.json
+.netrc
+_netrc
+*.log
+
+# Temporary downloads and working files
+spotify_prepare_*/
+.spotify_create_*/
+.spotify_edit_*/
+.spotify_recovery_*/
+.spotify_mp3_*/
+Spotify Local/
+*.tmp
+*.part
+*.part-Frag*
+*.ytdl
+*.info.json
+
+# Personal media and cover artwork
+*.mp3
+*.m4a
+*.mp4
+*.webm
+*.mkv
+*.opus
+*.ogg
+*.wav
+*.flac
+*.aac
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.avif
+*.gif
+*.bmp
+*.tif
+*.tiff
+
+# Python environments, caches and build files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

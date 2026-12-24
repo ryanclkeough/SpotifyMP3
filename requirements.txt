@@ -1,0 +1,5 @@
+# Needed only for pasting images from the clipboard (PIL.Image.Resampling).
+Pillow>=9.1.0
+
+# Tkinter is included with Python when Tcl/Tk support is installed.
+# Install yt-dlp, FFmpeg, FFprobe and Deno separately. See README.md.
